@@ -54,6 +54,7 @@
       "publisher": "CN=01BEC724-2F5E-47FF-BC4E-71824A714A56",
       "publisherDisplayName": "JustStone",
       "applicationId": "BetterNotePC",
+      "setBuildNumber": true,
       "displayName": "BetterNotePC",
       "backgroundColor": "#18181b"
     },
@@ -64,6 +65,7 @@
       "createStartMenuShortcut": true,
       "shortcutName": "BetterNotePC"
     },
-    "buildVersion": "1.3.1.0"
+    "buildVersion": "1.3.1.5",
+    "buildNumber": "5"
   }
 }

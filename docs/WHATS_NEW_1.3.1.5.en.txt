@@ -1,0 +1,8 @@
+What's new in BetterNote 1.3.1.5
+
+• Fixed page flickering and unexpected jumps when scrolling quickly through notebooks in Vertical mode.
+• Restored smooth pen Hand-tool gliding after release, with gradual deceleration and immediate stopping on a new contact.
+• Fixed rejected palm contacts interrupting pen Hand-tool gliding on Surface.
+• Improved continuous pen dragging across pages, remembered tab positions, and page selection at different zoom levels.
+• Added transparent taskbar icon resources for the Microsoft Store edition, matching the test app's logo proportions in light and dark themes.
+• Reduced page-position measurements while tracking the visible page in long notebooks.

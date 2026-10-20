@@ -44,6 +44,7 @@ export function App() {
   const [currentFolderId, setCurrentFolderId] = useState(null);
   const [activeNotebookId, setActiveNotebookId] = useState(null);
   const [activeNotebookPageIndex, setActiveNotebookPageIndex] = useState(0);
+  const [pageNavigationRequest, setPageNavigationRequest] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isClosingAfterSave, setIsClosingAfterSave] = useState(false);
   const [libraryExports, setLibraryExports] = useState({});
@@ -332,6 +333,7 @@ export function App() {
 
     setActiveNotebookId(notebookId);
     setActiveNotebookPageIndex(pageIdx);
+    setPageNavigationRequest({ notebookId, index: pageIdx });
   };
 
   // Switch between open tabs
@@ -586,6 +588,7 @@ export function App() {
             key={activeNotebook.id}
             notebook={activeNotebook}
             initialPageIndex={activeNotebookPageIndex}
+            pageNavigationRequest={pageNavigationRequest}
             onPageChanged={handlePageChanged}
             onBackToLibrary={handleBackToLibrary}
             onNotebookUpdated={handleNotebookCommitted}

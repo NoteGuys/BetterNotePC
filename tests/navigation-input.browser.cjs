@@ -11,19 +11,26 @@ import {NoteEditor} from './src/components/Editor/NoteEditor.jsx';
 import * as db from './src/services/db.js';import {flushLocalSaves} from './src/services/localSaveService.js';
 import {setAppLanguage} from './src/services/i18n.js';setAppLanguage('en');
 window.qa={db,flushLocalSaves,boards:new Map(),frames:new Map(),frameId:0,holdFrames:false,boardRenders:0,zoomCalls:0,changes:[],alerts:[]};
+qa.flushSync=flushSync;
 window.alert=s=>qa.alerts.push(s);window.confirm=()=>true;
 const raf=window.requestAnimationFrame.bind(window),cancel=window.cancelAnimationFrame.bind(window);
 window.requestAnimationFrame=fn=>{if(!qa.holdFrames)return raf(fn);const id=--qa.frameId;qa.frames.set(id,fn);return id;};
 window.cancelAnimationFrame=id=>{if(id<0)qa.frames.delete(id);else cancel(id);};
 qa.flushFrame=()=>{const list=[...qa.frames.values()];qa.frames.clear();for(const fn of list)fn(performance.now());};
 let renderer;qa.unmount=()=>{if(renderer){flushSync(()=>renderer.unmount());renderer=null;}qa.frames.clear();qa.holdFrames=false;qa.toolbar=null;qa.boards.clear();};
-qa.mount=async({whiteboard=false,vertical=false,zoom=1}={})=>{
+qa.mount=async({whiteboard=false,vertical=false,zoom=1,count=5,mixedSizes=false,initialPage=0}={})=>{
  qa.unmount();window.__bn_pen_active=false;window.__bn_drag_active=false;window.__bn_pen_last_time=0;
  localStorage.setItem('betternote_user_preferences',JSON.stringify({activeTool:'pen',scribbleToErase:false,zoom,scrollDirection:vertical?'vertical':'horizontal'}));
- const id='navigation-'+crypto.randomUUID(),nb=await db.saveNotebook({id,name:'Synthetic navigation',pageCount:5,templateId:'blank'});
- for(let i=0;i<5;i++)await db.savePage({id:id+'-p'+i,notebookId:id,pageIndex:i,templateId:whiteboard?'whiteboard':'blank',sizeId:whiteboard?'whiteboard':undefined,pageWidth:800,pageHeight:1100,strokes:[],imageElements:[],textElements:[]});
+ const id='navigation-'+crypto.randomUUID(),nb=await db.saveNotebook({id,name:'Synthetic navigation',pageCount:count,templateId:'blank'});
+ for(let i=0;i<count;i++)await db.savePage({id:id+'-p'+i,notebookId:id,pageIndex:i,templateId:whiteboard?'whiteboard':'blank',sizeId:whiteboard?'whiteboard':undefined,pageWidth:800,pageHeight:mixedSizes&&i%2?650:1100,strokes:[],imageElements:[],textElements:[]});
  qa.id=id;qa.changes=[];renderer=createRoot(document.getElementById('root'));
- renderer.render(React.createElement(NoteEditor,{notebook:nb,onBackToLibrary(){},onNotebookUpdated(){},onPageChanged:index=>qa.changes.push(index)}));
+ function TabHost(){
+  const [remembered,setRemembered]=React.useState(initialPage),[request,setRequest]=React.useState(null);
+  qa.echoPage=setRemembered;qa.requestPage=index=>setRequest({notebookId:id,index});
+  const changed=React.useCallback(index=>{qa.changes.push(index);setRemembered(index);},[]);
+  return React.createElement(NoteEditor,{notebook:nb,initialPageIndex:remembered,pageNavigationRequest:request,onBackToLibrary(){},onNotebookUpdated(){},onPageChanged:changed});
+ }
+ renderer.render(React.createElement(TabHost));
 };
 qa.target=(where='canvas')=>document.querySelector(where==='stage'?'.bn-editor-canvas-stage':where==='whiteboard'?'.bn-whiteboard-viewport':'.bn-layer-active');
 qa.touch=(type,points,changed=points,where='canvas')=>{
@@ -69,7 +76,7 @@ const plugins=[{name:'actual-navigation-components',setup(build){
  const html=path.join(fixture,'navigation.html');fs.writeFileSync(html,'<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="'+pathToFileURL(path.join(root,'src/index.css')).href+'"><div id="root" style="height:100vh"></div>');
  let page;
  if(native){
-  const main=path.join(fixture,'main.cjs');fs.writeFileSync(main,"const{app,BrowserWindow}=require('electron'),path=require('node:path'),dir=process.argv.at(-1);app.setPath('userData',path.join(dir,'profile'));app.setPath('sessionData',path.join(dir,'session'));app.whenReady().then(()=>{const w=new BrowserWindow({show:false,width:1360,height:1000,webPreferences:{nodeIntegration:false,contextIsolation:true,backgroundThrottling:false}});w.loadFile(path.join(dir,'navigation.html'));});app.on('window-all-closed',()=>app.quit());");
+  const main=path.join(fixture,'main.cjs');fs.writeFileSync(main,"const{app,BrowserWindow}=require('electron'),path=require('node:path'),dir=process.argv.at(-1);app.setPath('userData',path.join(dir,'profile'));app.setPath('sessionData',path.join(dir,'session'));app.whenReady().then(()=>{const w=new BrowserWindow({show:true,width:1360,height:1000,webPreferences:{offscreen:true,nodeIntegration:false,contextIsolation:true,backgroundThrottling:false}});w.loadFile(path.join(dir,'navigation.html'));});app.on('window-all-closed',()=>app.quit());");
   const env={...process.env,TEMP:qaRoot,TMP:qaRoot};delete env.ELECTRON_RUN_AS_NODE;
   application=await _electron.launch({executablePath:path.join(root,'node_modules/electron/dist/electron.exe'),args:[main,fixture],env});
   context=application.context();page=await application.firstWindow();await page.waitForLoadState();
@@ -302,6 +309,142 @@ const plugins=[{name:'actual-navigation-components',setup(build){
   await more.click();await page.locator('.bn-tool-btn').first().click();assert.equal(await more.getAttribute('aria-expanded'),'false');
   await cdp.send('Emulation.setDeviceMetricsOverride',{width:800,height:912,deviceScaleFactor:1,mobile:false});await settle();await more.click();await page.locator('[data-toolbar-command="hand"]').click();await settle();assert.equal(await page.evaluate(()=>qa.toolbar.activeTool),'hand');
   await cdp.send('Emulation.clearDeviceMetricsOverride');await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:false});await cdp.detach();
+ });
+ await check('Scroll regression: a delayed tab report cannot navigate the viewport backwards',async()=>{
+  await mount({vertical:true});await page.waitForTimeout(400);
+  await page.evaluate(()=>{const stage=qa.target('stage'),target=document.getElementById('vertical-page-3');stage.scrollTop+=target.getBoundingClientRect().top-stage.getBoundingClientRect().top;});
+  await page.waitForTimeout(150);const before=await state();assert.equal(before.index,3,JSON.stringify(await page.evaluate(()=>({state:qa.state(),changes:qa.changes,stage:[qa.target('stage').clientHeight,qa.target('stage').scrollHeight],pages:[...document.querySelectorAll('.bn-vertical-page-wrapper')].map(x=>({i:x.dataset.pageIndex,top:x.getBoundingClientRect().top,height:x.getBoundingClientRect().height}))}))));
+  await page.evaluate(()=>qa.echoPage(1));await page.waitForTimeout(1100);
+  assert.ok(Math.abs((await state()).top-before.top)<2,'remembered page echoed back as a scroll command');
+ });
+ await check('Scroll regression: explicit page requests still navigate and can be repeated',async()=>{
+  for(const zoom of [1,.35]){
+   await mount({vertical:true,zoom});await page.evaluate(()=>qa.requestPage(3));await page.waitForTimeout(1100);assert.equal((await state()).index,3);
+   await page.evaluate(()=>qa.requestPage(1));await page.waitForTimeout(1100);assert.equal((await state()).index,1);
+   await page.evaluate(()=>qa.requestPage(1));await page.waitForTimeout(1100);assert.equal((await state()).index,1);
+  }
+ });
+ await check('Scroll regression: rapid scrolling stays monotonic across mixed page sizes and zoom levels',async()=>{
+  for(const zoom of [.35,1,2.35]){
+   await mount({vertical:true,zoom,count:24,mixedSizes:true});
+   for(const direction of [1,-1]){
+    let last=(await state()).index;
+    for(let i=0;i<12;i++){
+     await page.evaluate(d=>{qa.target('stage').scrollTop+=d*550;},direction);await settle();
+     const now=await state();assert.ok(direction*(now.index-last)>=0,'page reversed during a one-way scroll');last=now.index;
+    }
+   }
+   const stopped=await state();await page.waitForTimeout(1100);assert.ok(Math.abs((await state()).top-stopped.top)<2,'viewport moved after settling');
+   assert.ok(await page.locator('.bn-layer-active').count()<=5,'virtualization must remain bounded');
+  }
+ });
+ await check('Scroll regression: page boundary jitter cannot alternate the selected page',async()=>{
+  await mount({vertical:true});
+  const boundary=await page.evaluate(()=>{
+   const stage=qa.target('stage'),a=document.getElementById('vertical-page-2').getBoundingClientRect(),b=document.getElementById('vertical-page-3').getBoundingClientRect();
+   return stage.scrollTop+(a.bottom+b.top)/2-stage.getBoundingClientRect().top-stage.clientHeight/2;
+  });
+  await page.evaluate(top=>{qa.target('stage').scrollTop=top-80;},boundary);await settle();assert.equal((await state()).index,2);
+  for(const delta of [-2,2,-1,1,0,2]){await page.evaluate(top=>{qa.target('stage').scrollTop=top;},boundary+delta);await settle();assert.equal((await state()).index,2);}
+  await page.evaluate(top=>{qa.target('stage').scrollTop=top+80;},boundary);await settle();assert.equal((await state()).index,3);
+ });
+ await check('Scroll regression: a fresh finger cancels an adjacent smooth page jump',async()=>{
+  await mount({vertical:true});
+  await page.locator('.bn-page-nav-btn').last().click();
+  await page.evaluate(()=>qa.touch('touchstart',[[71,600,600]],undefined,'stage'));
+  const held=await state();await page.waitForTimeout(1100);
+  assert.ok(Math.abs((await state()).top-held.top)<2,'old smooth navigation moved under a held finger');
+  await page.evaluate(()=>qa.touch('touchcancel',[],[[71,600,600]],'stage'));
+ });
+ await check('Scroll regression: a new gesture cancels a distant jump queued for the next frame',async()=>{
+  await mount({vertical:true});
+  await page.evaluate(()=>{qa.holdFrames=true;qa.flushSync(()=>qa.requestPage(4));qa.touch('touchstart',[[72,600,600]],undefined,'stage');qa.flushFrame();qa.holdFrames=false;});
+  assert.ok((await state()).top<2,'cancelled deferred jump still moved the viewport');
+  await page.evaluate(()=>qa.touch('touchcancel',[],[[72,600,600]],'stage'));await settle();
+  assert.equal((await state()).index,0);
+ });
+ await check('Scroll regression: returning to a remembered page retains its viewport',async()=>{
+  await mount({vertical:true,initialPage:3});await page.waitForTimeout(500);
+  assert.equal((await state()).index,3);assert.ok((await state()).top>3000);
+ });
+ await check('Scroll regression: Surface pen hand drag captures the stage across virtualized pages',async()=>{
+  await mount({vertical:true,zoom:.35,count:24});
+  await page.evaluate(()=>qa.toolbar.setActiveTool('hand'));await settle();
+  const cdp=await context.newCDPSession(page);
+  try{
+   const point=await page.evaluate(()=>{const r=qa.target('stage').getBoundingClientRect();qa.handCaptured=false;qa.target('stage').addEventListener('gotpointercapture',()=>qa.handCaptured=true,{once:true});return{x:r.left+r.width/2,y:r.top+Math.min(650,r.height-30)};});
+   await cdp.send('Input.dispatchMouseEvent',{type:'mousePressed',pointerType:'pen',button:'left',buttons:1,x:point.x,y:point.y,force:.5});
+   await cdp.send('Input.dispatchMouseEvent',{type:'mouseMoved',pointerType:'pen',button:'left',buttons:1,x:point.x,y:point.y-500,force:.5});await settle();
+   assert.ok((await state()).top>450);assert.equal(await page.evaluate(()=>qa.handCaptured),true);
+   const held=await state();
+   await page.evaluate(()=>{qa.touch('touchstart',[[99,400,650]],undefined,'stage');qa.touch('touchmove',[[99,400,300]],undefined,'stage');});
+   await settle();assert.equal((await state()).top,held.top,'palm must not take over a pen hand drag');
+   await cdp.send('Input.dispatchMouseEvent',{type:'mouseReleased',pointerType:'pen',button:'left',buttons:0,x:point.x,y:point.y-500});
+   const stopped=await state();await page.waitForTimeout(400);assert.ok(Math.abs((await state()).top-stopped.top)<2);
+   await page.evaluate(()=>qa.touch('touchmove',[[99,400,100]],undefined,'stage'));await settle();assert.equal((await state()).top,stopped.top,'held palm must stay blocked after pen release');
+   await page.evaluate(()=>qa.touch('touchend',[],[[99,400,100]],'stage'));
+   assert.equal(await page.evaluate(()=>qa.strokeCount()),0);
+  }finally{await cdp.detach();}
+ });
+ await check('Pen hand inertia: 91 vertical pages, palm cannot block glide; new contact stops; held release stays still at all zoom levels',async()=>{
+  const cdp=await context.newCDPSession(page);
+  try{
+   for(const zoom of [.35,1,2.35]){
+    await mount({vertical:true,count:91,zoom});
+    await page.evaluate(()=>qa.toolbar.setActiveTool('hand'));await settle();
+    const p=await page.evaluate(()=>{const r=qa.target('stage').getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+Math.min(600,r.height-40)};});
+    const pen=(type,y)=>cdp.send('Input.dispatchMouseEvent',{type,pointerType:'pen',button:'left',buttons:type==='mouseReleased'?0:1,x:p.x,y,force:type==='mouseReleased'?0:.5});
+    await pen('mousePressed',p.y);
+    await page.evaluate(()=>qa.touch('touchstart',[[101,400,650]],undefined,'stage'));
+    for(let n=1;n<=4;n++){await page.waitForTimeout(16);await pen('mouseMoved',p.y-n*65);}
+    await pen('mouseReleased',p.y-260);
+    const released=await state();await page.waitForTimeout(160);
+    const gliding=await state();assert.ok(gliding.top>released.top+40,JSON.stringify({zoom,released,gliding}));
+    await page.evaluate(()=>qa.touch('touchmove',[[101,400,300]],undefined,'stage'));
+    await page.evaluate(()=>qa.touch('touchend',[],[[101,400,300]],'stage'));
+    await page.waitForTimeout(80);
+    assert.ok((await state()).top>gliding.top+10,'lifting a rejected palm must not brake the pen fling');
+    await pen('mousePressed',p.y-260);const held=await state();
+    await page.waitForTimeout(250);assert.ok(Math.abs((await state()).top-held.top)<2,'new contact must stop inertia');
+    await pen('mouseReleased',p.y-260);await page.waitForTimeout(150);
+    assert.ok(Math.abs((await state()).top-held.top)<2,'stationary release must not fling');
+    await pen('mousePressed',p.y);
+    await page.waitForTimeout(20);await pen('mouseMoved',p.y-100);
+    await page.waitForTimeout(150);await pen('mouseReleased',p.y-100);
+    const paused=await state();await page.waitForTimeout(200);
+    assert.ok(Math.abs((await state()).top-paused.top)<2,'pause before release must suppress inertia');
+    await page.evaluate(()=>qa.requestPage(40));await page.waitForTimeout(500);
+    const middle=await state();
+    await page.evaluate(()=>{qa.changes=[];});
+    for(let swipe=0;swipe<4;swipe++){
+     await pen('mousePressed',p.y);
+     for(let n=1;n<=5;n++){await page.waitForTimeout(16);await pen('mouseMoved',p.y-n*90);}
+     await pen('mouseReleased',p.y-450);await page.waitForTimeout(180);
+    }
+    await pen('mousePressed',p.y);
+    const stopped=await state();await page.waitForTimeout(200);
+    assert.ok(stopped.top>middle.top+1800,'repeated pen flings must travel through a long notebook');
+    assert.ok(stopped.index>40,'active page must advance in the middle of the 91-page notebook');
+    const changes=await page.evaluate(()=>qa.changes);
+    assert.ok(changes.every((value,i)=>i===0||value>=changes[i-1]),'pages must not oscillate during forward pen scrolling');
+    assert.ok(Math.abs((await state()).top-stopped.top)<2);
+    await pen('mouseReleased',p.y);
+    assert.equal(await page.evaluate(()=>qa.strokeCount()),0);
+   }
+  }finally{await cdp.detach();}
+ });
+ await check('Scroll regression: fast finger swipes stop at the new contact without page oscillation',async()=>{
+  await mount({vertical:true,count:24});
+  for(let i=0;i<6;i++){
+   await page.evaluate(()=>qa.touch('touchstart',[[91,600,750]],undefined,'stage'));
+   await page.evaluate(()=>qa.touch('touchmove',[[91,600,200]],undefined,'stage'));await page.waitForTimeout(16);
+   await page.evaluate(()=>qa.touch('touchend',[],[[91,600,200]],'stage'));await page.waitForTimeout(25);
+  }
+  await page.evaluate(()=>qa.touch('touchstart',[[92,600,600]],undefined,'stage'));
+  await page.waitForFunction(()=>qa.state().index>=2);
+  const stopped=await state();assert.ok(stopped.index>=2,JSON.stringify({stopped,changes:await page.evaluate(()=>qa.changes)}));
+  await page.waitForTimeout(1100);assert.ok(Math.abs((await state()).top-stopped.top)<2);assert.equal((await state()).index,stopped.index);
+  await page.evaluate(()=>qa.touch('touchcancel',[],[[92,600,600]],'stage'));
  });
  await check('No unhandled renderer errors during offline navigation',async()=>assert.deepEqual(errors,[]));
  await page.evaluate(()=>qa.unmount());await page.evaluate(()=>qa.flushLocalSaves());

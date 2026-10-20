@@ -37,6 +37,7 @@ export const NoteEditor = ({
   onBackToLibrary, 
   onNotebookUpdated, 
   initialPageIndex = 0,
+  pageNavigationRequest = null,
   onPageChanged 
 }) => {
   const { t, language } = useLanguage();
@@ -61,16 +62,15 @@ export const NoteEditor = ({
     }
   }, [currentPageIndex, isLoading, onPageChanged]);
 
-  // Sync when parent changes target page (e.g. from tab selection)
-  const lastPropPageIndexRef = useRef(initialPageIndex);
+  // Remembered tab position is a report, not a navigation command. Only an
+  // explicit request may move an already-open editor.
+  const lastPageRequestRef = useRef(pageNavigationRequest);
   useEffect(() => {
-    if (!isLoading && initialPageIndex !== undefined && initialPageIndex !== null && initialPageIndex !== lastPropPageIndexRef.current) {
-      lastPropPageIndexRef.current = initialPageIndex;
-      if (initialPageIndex !== currentPageIndex) {
-        handleSelectPage(initialPageIndex);
-      }
+    if (!isLoading && pageNavigationRequest !== lastPageRequestRef.current) {
+      lastPageRequestRef.current = pageNavigationRequest;
+      if (pageNavigationRequest?.notebookId === notebook.id) handleSelectPage(pageNavigationRequest.index);
     }
-  }, [initialPageIndex, isLoading, currentPageIndex]);
+  }, [pageNavigationRequest, isLoading, notebook.id]);
 
   // Load persistent user preferences
   const [initialPrefs] = useState(() => loadEditorPreferences());
@@ -197,10 +197,38 @@ export const NoteEditor = ({
 
 
   const isPinchingActiveRef = useRef(false);
+  const isProgrammaticScrollRef = useRef(false);
+  const programmaticScrollTimerRef = useRef(null);
+  const programmaticScrollFrameRef = useRef(null);
+  const initialScrollTimerRef = useRef(null);
+  const layoutScrollTimerRef = useRef(null);
+  const refreshVisiblePageRef = useRef(() => {});
+  const finishProgrammaticScroll = () => {
+    clearTimeout(programmaticScrollTimerRef.current);
+    programmaticScrollTimerRef.current = null;
+    isProgrammaticScrollRef.current = false;
+    // Keep an explicitly chosen sheet selected when zoomed out far enough to
+    // see several pages. The next user scroll/resize will report its viewport.
+  };
+  const interruptProgrammaticScroll = () => {
+    clearTimeout(initialScrollTimerRef.current);
+    clearTimeout(layoutScrollTimerRef.current);
+    cancelAnimationFrame(programmaticScrollFrameRef.current);
+    programmaticScrollFrameRef.current = null;
+    const wasScrolling = isProgrammaticScrollRef.current;
+    if (wasScrolling && stageRef.current) {
+      const stage = stageRef.current;
+      stage.scrollTo({ top: stage.scrollTop, left: stage.scrollLeft, behavior: 'instant' });
+    }
+    clearTimeout(programmaticScrollTimerRef.current);
+    programmaticScrollTimerRef.current = null;
+    isProgrammaticScrollRef.current = false;
+    if (wasScrolling) refreshVisiblePageRef.current();
+  };
   const navigationRef = useRef(null);
   if (!navigationRef.current) navigationRef.current = {
     guard: createTouchGuard(), tap: createTwoFingerTap(), wheelGate: createWheelPageGate(),
-    pan: null, pinch: null, frame: null, momentum: null, wheelFrame: null, wheelZoom: null, anchor: null
+    pan: null, hand: null, pinch: null, frame: null, momentum: null, wheelFrame: null, wheelZoom: null, anchor: null
   };
   const nav = navigationRef.current;
   const navigationLocked = () => !!(window.__bn_pen_active || window.__bn_drag_active);
@@ -209,6 +237,7 @@ export const NoteEditor = ({
     if (content) { content.style.transform = ''; content.style.transformOrigin = ''; content.style.willChange = ''; }
   };
   const stopNavigationFrames = () => {
+    nav.penMomentum = false;
     for (const key of ['frame', 'momentum', 'wheelFrame']) {
       if (nav[key] !== null) cancelAnimationFrame(nav[key]);
       nav[key] = null;
@@ -218,6 +247,9 @@ export const NoteEditor = ({
   };
   const resetNavigation = () => {
     stopNavigationFrames(); clearNavigationPreview();
+    const hand = nav.hand; nav.hand = null;
+    if (hand?.target.hasPointerCapture(hand.id)) hand.target.releasePointerCapture(hand.id);
+    interruptProgrammaticScroll();
     nav.guard.suspend(); nav.tap.cancel(); nav.pan = null; nav.pinch = null; nav.anchor = null;
     isPinchingActiveRef.current = false;
   };
@@ -238,6 +270,7 @@ export const NoteEditor = ({
     zoomRef.current = zoom;
     if (nav.anchor) { applyNavigationAnchor(nav.anchor); nav.anchor = null; }
     if (!nav.pinch) isPinchingActiveRef.current = false;
+    refreshVisiblePageRef.current();
   }, [zoom]);
 
   useLayoutEffect(() => () => resetNavigationRef.current(), [
@@ -248,9 +281,12 @@ export const NoteEditor = ({
     const interrupt = () => resetNavigationRef.current();
     const hidden = () => { if (document.hidden) interrupt(); };
     const pointer = event => {
+      if (nav.hand && event.pointerType === 'touch') return;
       if (event.pointerType !== 'touch' || !stageRef.current?.contains(event.target) || navigationTargetIsControl(event.target)) interrupt();
     };
     const outsideRelease = event => {
+      if (nav.hand) { nav.guard.update(event.touches, true); return; }
+      if (nav.penMomentum) { nav.guard.update(event.touches); return; }
       if (!stageRef.current?.contains(event.target)) { nav.guard.update(event.touches, navigationLocked()); interrupt(); }
     };
     window.addEventListener('touchend', outsideRelease);
@@ -289,7 +325,7 @@ export const NoteEditor = ({
     if(nav.anchor?.wrapper && Number.isInteger(index) && index!==currentPageIndexRef.current){currentPageIndexRef.current=index;setCurrentPageIndex(index);}
     isProgrammaticScrollRef.current=true;
     if(programmaticScrollTimerRef.current)clearTimeout(programmaticScrollTimerRef.current);
-    programmaticScrollTimerRef.current=setTimeout(()=>{isProgrammaticScrollRef.current=false;},350);
+    programmaticScrollTimerRef.current=setTimeout(finishProgrammaticScroll,350);
     if(next===zoomRef.current){nav.anchor=null;return;}
     setZoom(next);
   };
@@ -312,7 +348,9 @@ export const NoteEditor = ({
   const handleStageTouchStart = e => {
     if (scrollDirection === 'horizontal' && isWhiteboardPage(pagesRef.current[currentPageIndexRef.current], notebook.templateId)) return;
     if (navigationTargetIsControl(e.target)) return;
+    if (nav.hand) { nav.guard.update(e.touches, true); nav.tap.cancel(); return; }
     stopNavigationFrames();
+    interruptProgrammaticScroll();
     const touches = nav.guard.update(e.touches, navigationLocked());
     if (navigationLocked() || touches.length !== e.touches.length) { nav.tap.cancel(); return; }
     nav.tap.start(touches);
@@ -337,6 +375,7 @@ export const NoteEditor = ({
   };
   const handleStageTouchMove = e => {
     if (navigationTargetIsControl(e.target)) return;
+    if (nav.hand) { nav.guard.update(e.touches, true); nav.tap.cancel(); return; }
     const touches = nav.guard.update(e.touches, navigationLocked());
     if (navigationLocked()) { resetNavigation(); return; }
     nav.tap.move(touches);
@@ -372,6 +411,7 @@ export const NoteEditor = ({
   };
   const finishStageTouch = (e, cancelled) => {
     if (navigationTargetIsControl(e.target)) return;
+    if (nav.hand) { nav.guard.update(e.touches, true); nav.tap.cancel(); return; }
     const locked = navigationLocked();
     nav.guard.update(e.touches, locked);
     if (cancelled || locked) nav.tap.cancel();
@@ -409,7 +449,80 @@ export const NoteEditor = ({
   };
   const handleStageTouchEnd = e => finishStageTouch(e, false);
   const handleStageTouchCancel = e => {
+    if (nav.hand) { nav.guard.update(e.touches, true); nav.tap.cancel(); return; }
+    if (nav.penMomentum) { nav.guard.update(e.touches); return; }
     nav.guard.update(e.touches, true); resetNavigation();
+  };
+  // Capture on the stable stage, not a virtualized page that can unmount mid-drag.
+  const handleStagePointerDown = e => {
+    if (activeTool !== 'hand' || e.pointerType === 'touch' || e.button !== 0 ||
+        navigationTargetIsControl(e.target) || isWhiteboardPage(pagesRef.current[currentPageIndexRef.current], notebook.templateId)) return;
+    resetNavigation();
+    const stage = stageRef.current;
+    nav.hand = { id: e.pointerId, pointerType: e.pointerType, target: stage, x: e.clientX, y: e.clientY,
+      samples: [{ x: e.clientX, y: e.clientY, time: performance.now() }],
+      left: stage.scrollLeft, top: stage.scrollTop, nextLeft: stage.scrollLeft, nextTop: stage.scrollTop };
+    stage.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  };
+  const handleStagePointerMove = e => {
+    const hand = nav.hand;
+    if (!hand || hand.id !== e.pointerId) return;
+    const time = performance.now();
+    const previous = hand.samples[hand.samples.length - 1];
+    if (e.clientX !== previous.x || e.clientY !== previous.y) {
+      hand.samples.push({ x: e.clientX, y: e.clientY, time });
+      while (hand.samples.length > 2 && hand.samples[0].time < time - 100) hand.samples.shift();
+    }
+    hand.nextLeft = hand.left - (e.clientX - hand.x);
+    hand.nextTop = hand.top - (e.clientY - hand.y);
+    if (nav.frame === null) nav.frame = requestAnimationFrame(() => {
+      nav.frame = null;
+      if (nav.hand === hand) { hand.target.scrollLeft = hand.nextLeft; hand.target.scrollTop = hand.nextTop; }
+    });
+    e.preventDefault();
+  };
+  const handleStagePointerEnd = e => {
+    const hand = nav.hand;
+    if (!hand || hand.id !== e.pointerId) return;
+    if (e.type === 'pointerup') {
+      hand.target.scrollLeft = hand.left - (e.clientX - hand.x);
+      hand.target.scrollTop = hand.top - (e.clientY - hand.y);
+    }
+    nav.hand = null;
+    stopNavigationFrames();
+    if (hand.target.hasPointerCapture(hand.id)) hand.target.releasePointerCapture(hand.id);
+    refreshVisiblePageRef.current();
+    // Pen hand gestures use the stable stage for both dragging and inertia.
+    // Cancellation, a held pen, and mouse dragging must never start a fling.
+    const samples = hand.samples, first = samples[0], last = samples[samples.length - 1];
+    const elapsed = last.time - first.time;
+    if (e.type !== 'pointerup' || hand.pointerType !== 'pen' || elapsed < 8 ||
+        performance.now() - last.time > 80 || navigationLocked()) return;
+    let vx = Math.max(-2.5, Math.min(2.5, (last.x - first.x) / elapsed));
+    let vy = Math.max(-2.5, Math.min(2.5, (last.y - first.y) / elapsed));
+    let previousTime = performance.now();
+    const momentum = time => {
+      nav.momentum = null;
+      const stage = hand.target;
+      // Contacts rejected during the pen drag are palms, not a new gesture.
+      // A fresh touch still cancels inertia in handleStageTouchStart.
+      if (!stage.isConnected || navigationLocked() || nav.hand) { nav.penMomentum = false; return; }
+      const dt = Math.min(32, Math.max(1, time - previousTime));
+      previousTime = time;
+      const left = stage.scrollLeft, top = stage.scrollTop;
+      const decay = Math.pow(0.95, dt / 16);
+      vx *= decay; vy *= decay;
+      stage.scrollLeft -= vx * dt; stage.scrollTop -= vy * dt;
+      if (stage.scrollLeft === left) vx = 0;
+      if (stage.scrollTop === top) vy = 0;
+      if (Math.hypot(vx, vy) > 0.05) nav.momentum = requestAnimationFrame(momentum);
+      else nav.penMomentum = false;
+    };
+    if (Math.hypot(vx, vy) > 0.25) {
+      nav.penMomentum = true;
+      nav.momentum = requestAnimationFrame(momentum);
+    }
   };
 
   // Touchpad zoom is anchored and batched; one inertial scroll gesture flips at most one page.
@@ -418,9 +531,10 @@ export const NoteEditor = ({
     if (!stage) return;
     const wheel = e => {
       if (isWhiteboardPage(pagesRef.current[currentPageIndexRef.current], notebook.templateId) || navigationTargetIsControl(e.target)) return;
-      if (navigationLocked() || nav.guard.size) { e.preventDefault(); return; }
+      if (navigationLocked() || nav.hand || nav.guard.size) { e.preventDefault(); return; }
+      interruptProgrammaticScroll();
       if (nav.momentum !== null) cancelAnimationFrame(nav.momentum);
-      nav.momentum = null; nav.tap.cancel();
+      nav.momentum = null; nav.penMomentum = false; nav.tap.cancel();
       const delta = normalizeWheel(e, stage.clientHeight);
       if (e.ctrlKey) {
         e.preventDefault(); isPinchingActiveRef.current = true;
@@ -881,11 +995,6 @@ export const NoteEditor = ({
     }
   };
 
-  // Programmatic scroll state lock to prevent IntersectionObserver fighting
-  const isProgrammaticScrollRef = useRef(false);
-  const programmaticScrollTimerRef = useRef(null);
-  const observerRef = useRef(null);
-
   // Scoped scroll to page inside stage - strictly prevents window/ancestor layout scrolling
   const scrollToPageInStage = useCallback((pageIndex, behavior = 'smooth') => {
     if (scrollDirection !== 'vertical') return;
@@ -896,9 +1005,7 @@ export const NoteEditor = ({
 
     isProgrammaticScrollRef.current = true;
     if (programmaticScrollTimerRef.current) clearTimeout(programmaticScrollTimerRef.current);
-    programmaticScrollTimerRef.current = setTimeout(() => {
-      isProgrammaticScrollRef.current = false;
-    }, behavior === 'smooth' ? 900 : 350);
+    programmaticScrollTimerRef.current = setTimeout(finishProgrammaticScroll, behavior === 'smooth' ? 900 : 150);
 
     const stageRect = stageEl.getBoundingClientRect();
     const targetRect = targetEl.getBoundingClientRect();
@@ -927,12 +1034,10 @@ export const NoteEditor = ({
       const prevIndex = currentPageIndexRef.current;
       const isDistantJump = Math.abs(index - prevIndex) > 1;
 
-      // Immediately lock programmatic scroll to prevent IntersectionObserver storms during jump
+      // Hold the requested selection while the viewport moves to its target.
       isProgrammaticScrollRef.current = true;
       if (programmaticScrollTimerRef.current) clearTimeout(programmaticScrollTimerRef.current);
-      programmaticScrollTimerRef.current = setTimeout(() => {
-        isProgrammaticScrollRef.current = false;
-      }, isDistantJump ? 400 : 900);
+      programmaticScrollTimerRef.current = setTimeout(finishProgrammaticScroll, isDistantJump ? 400 : 900);
 
       setCurrentPageIndex(index);
       currentPageIndexRef.current = index;
@@ -940,7 +1045,8 @@ export const NoteEditor = ({
       if (scrollDirection === 'vertical') {
         if (isDistantJump) {
           // Distant jumps (e.g. page 1 to 40) jump instantly without unmounting/mounting 40 intermediate canvases!
-          requestAnimationFrame(() => {
+          programmaticScrollFrameRef.current = requestAnimationFrame(() => {
+            programmaticScrollFrameRef.current = null;
             scrollToPageInStage(index, 'auto');
           });
         } else {
@@ -972,7 +1078,10 @@ export const NoteEditor = ({
     currentPageIndexRef.current = selectedIndex;
     setCurrentPageIndex(selectedIndex);
     if (onNotebookUpdated) onNotebookUpdated(result.notebook);
-    if (scrollDirection === 'vertical') setTimeout(() => scrollToPageInStage(selectedIndex, 'smooth'), 60);
+    if (scrollDirection === 'vertical') {
+      clearTimeout(layoutScrollTimerRef.current);
+      layoutScrollTimerRef.current = setTimeout(() => scrollToPageInStage(selectedIndex, 'smooth'), 60);
+    }
     return result;
   }, [notebook.id, onNotebookUpdated, scrollDirection, scrollToPageInStage]);
 
@@ -1071,8 +1180,14 @@ export const NoteEditor = ({
     if (!isLoading && pages.length > 0 && initialPageRef.current > 0 && !hasInitialNavigatedRef.current) {
       hasInitialNavigatedRef.current = true;
       const targetIdx = Math.min(initialPageRef.current, pages.length - 1);
+      currentPageIndexRef.current = targetIdx;
       setCurrentPageIndex(targetIdx);
-      setTimeout(() => {
+      if (scrollDirection === 'vertical') {
+        isProgrammaticScrollRef.current = true;
+        clearTimeout(programmaticScrollTimerRef.current);
+        programmaticScrollTimerRef.current = setTimeout(finishProgrammaticScroll, 400);
+      }
+      initialScrollTimerRef.current = setTimeout(() => {
         scrollToPageInStage(targetIdx, 'auto');
       }, 100);
     }
@@ -1080,58 +1195,67 @@ export const NoteEditor = ({
 
   // Sync active page indicator with scroll position in continuous vertical mode
   useEffect(() => {
-    if (isLoading || scrollDirection !== 'vertical' || pages.length === 0) return;
+    if (isLoading || scrollDirection !== 'vertical' || pages.length === 0 || isWhiteboardPage(currentPage, notebook.templateId)) return;
 
-    let isUnmounted = false;
-    const timer = setTimeout(() => {
-      if (isUnmounted) return;
-      const stageEl = stageRef.current;
-
-      const observer = new IntersectionObserver((entries) => {
-        if (isWhiteboardPage(pagesRef.current[currentPageIndexRef.current], notebook.templateId)) return;
-        // STRICT: Never switch pages while user is actively pinching to zoom, during initial page navigation, or during programmatic scroll!
-        if (isPinchingActiveRef.current || navigationRef.current.pinch) return;
-        if (!hasInitialNavigatedRef.current && initialPageRef.current > 0) return;
-        if (isProgrammaticScrollRef.current) return;
-
-        let maxRatio = 0;
-        let mostVisibleIdx = -1;
-
-        entries.forEach(entry => {
-          if (entry.isIntersecting && entry.intersectionRatio > maxRatio) {
-            maxRatio = entry.intersectionRatio;
-            const pageIdxAttr = entry.target.getAttribute('data-page-index');
-            if (pageIdxAttr !== null) {
-              mostVisibleIdx = parseInt(pageIdxAttr, 10);
-            }
-          }
-        });
-
-        if (mostVisibleIdx !== -1 && mostVisibleIdx !== currentPageIndexRef.current) {
-          setCurrentPageIndex(mostVisibleIdx);
-        }
-      }, {
-        root: stageEl,
-        threshold: [0.2, 0.5, 0.8]
-      });
-
-      pages.forEach((_, idx) => {
-        const el = document.getElementById(`vertical-page-${idx}`);
-        if (el) observer.observe(el);
-      });
-
-      observerRef.current = observer;
-    }, 60);
-
-    return () => {
-      isUnmounted = true;
-      clearTimeout(timer);
-      if (observerRef.current) {
-        observerRef.current.disconnect();
-        observerRef.current = null;
+    const stage = stageRef.current;
+    if (!stage) return;
+    const wrappers = [...stage.querySelectorAll('.bn-vertical-page-wrapper')];
+    let frame = null, disposed = false;
+    const update = () => {
+      frame = null;
+      if (disposed || !wrappers.length || isProgrammaticScrollRef.current ||
+          isPinchingActiveRef.current || nav.pinch || navigationLocked()) return;
+      if (!hasInitialNavigatedRef.current && initialPageRef.current > 0) return;
+      // All sheets share a stable ordered layout. Binary search measures only
+      // O(log pages) rectangles, rather than scanning/rendering a whole notebook.
+      const rect = stage.getBoundingClientRect(), center = rect.top + stage.clientHeight / 2;
+      let lo = 0, hi = wrappers.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (wrappers[mid].getBoundingClientRect().bottom < center) lo = mid + 1;
+        else hi = mid;
       }
+      let next = lo;
+      const candidate = wrappers[next].getBoundingClientRect();
+      if (next > 0 && center < candidate.top) {
+        const previous = wrappers[next - 1].getBoundingClientRect();
+        if (center < (previous.bottom + candidate.top) / 2) next--;
+      }
+      const current = currentPageIndexRef.current;
+      if (next === current) return;
+      // A small dead band around the gap prevents subpixel/boundary jitter.
+      if (Math.abs(next - current) === 1 && wrappers[current]) {
+        const above = wrappers[Math.min(next, current)].getBoundingClientRect();
+        const below = wrappers[Math.max(next, current)].getBoundingClientRect();
+        const boundary = (above.bottom + below.top) / 2;
+        if (next > current ? center < boundary + 24 : center > boundary - 24) return;
+      }
+      currentPageIndexRef.current = next;
+      setCurrentPageIndex(next);
     };
-  }, [isLoading, scrollDirection, pages.length]);
+    const schedule = () => { if (!disposed && frame === null) frame = requestAnimationFrame(update); };
+    const scroll = () => {
+      if (isProgrammaticScrollRef.current) {
+        clearTimeout(programmaticScrollTimerRef.current);
+        // Release only after scrolling settles; a new gesture interrupts sooner.
+        programmaticScrollTimerRef.current = setTimeout(finishProgrammaticScroll, 150);
+      }
+      schedule();
+    };
+    refreshVisiblePageRef.current = schedule;
+    stage.addEventListener('scroll', scroll, { passive: true });
+    const resize = new ResizeObserver(schedule);
+    resize.observe(stage);
+    if (stageContentRef.current) resize.observe(stageContentRef.current);
+    schedule();
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(frame);
+      stage.removeEventListener('scroll', scroll);
+      resize.disconnect();
+      refreshVisiblePageRef.current = () => {};
+    };
+  }, [isLoading, scrollDirection, pages.length, isWhiteboardPage(currentPage, notebook.templateId)]);
 
   const changePageStructure = (change, selectedPageId) => historySession.run(async () => {
     const selectedBefore = pagesRef.current[currentPageIndexRef.current]?.id;
@@ -1367,6 +1491,11 @@ export const NoteEditor = ({
           onTouchMove={handleStageTouchMove}
           onTouchEnd={handleStageTouchEnd}
           onTouchCancel={handleStageTouchCancel}
+          onPointerDown={handleStagePointerDown}
+          onPointerMove={handleStagePointerMove}
+          onPointerUp={handleStagePointerEnd}
+          onPointerCancel={handleStagePointerEnd}
+          onLostPointerCapture={handleStagePointerEnd}
         >
           {/* Floating Gesture Toast for Two-Finger Tap Undo */}
           {gestureToast && (
