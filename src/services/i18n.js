@@ -5,7 +5,7 @@
 import React from 'react';
 import { additionalTranslations } from './translations/newLanguages.js';
 import { languageUi } from './translations/languageUi.js';
-import { release1315 } from './translations/release1315.js';
+import { release1320 } from './translations/release1320.js';
 import { LANGUAGE_CODES, applyLanguageToDom } from './languageCatalog.js';
 
 const LANGUAGE_STORAGE_KEY = 'betternote_language';
@@ -4113,7 +4113,7 @@ export const TRANSLATIONS = {
 };
 for (const [code, entries] of Object.entries(additionalTranslations)) TRANSLATIONS[code] = { ...entries };
 for (const [code, entries] of Object.entries(languageUi)) Object.assign(TRANSLATIONS[code], entries);
-for (const [code, entries] of Object.entries(release1315)) Object.assign(TRANSLATIONS[code], entries);
+for (const [code, entries] of Object.entries(release1320)) Object.assign(TRANSLATIONS[code], entries);
 // These UI labels previously used inline fallbacks. Reuse the same glossary.
 for (const dict of Object.values(TRANSLATIONS)) {
   for (const [key, source] of Object.entries({folderColorTab:'color',folderIconTab:'icon',renameAction:'rename',moveAction:'move',moveToTrashAction:'moveToTrash'})) dict[key] ??= dict[source];

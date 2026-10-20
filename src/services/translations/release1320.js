@@ -1,4 +1,4 @@
-// Release 1.3.1.5: four improvements followed by six fixes in Updates & Version.
+// Release 1.3.2.0: four improvements followed by six fixes in Updates & Version.
 const notes = {
   en: [
     'Smoother vertical scrolling through long notebooks with touch and the pen Hand tool.',
@@ -86,6 +86,6 @@ const notes = {
   ]
 };
 
-export const release1315 = Object.fromEntries(Object.entries(notes).map(([code, lines]) => [code,
+export const release1320 = Object.fromEntries(Object.entries(notes).map(([code, lines]) => [code,
   Object.fromEntries(lines.map((text, index) => [index < 4 ? `updateChangelog${index + 1}` : `updateFix${index - 3}`, text]))
 ]));

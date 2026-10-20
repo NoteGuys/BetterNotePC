@@ -6,7 +6,7 @@ import lock from '../package-lock.json' with { type: 'json' };
 import { CURRENT_APP_VERSION, CURRENT_APP_DISPLAY_VERSION } from '../src/services/updateService.js';
 import { GUIDE_VERSION } from '../src/components/Guide/guideContent.js';
 import { TRANSLATIONS } from '../src/services/i18n.js';
-import { release1315 } from '../src/services/translations/release1315.js';
+import { release1320 } from '../src/services/translations/release1320.js';
 
 test('Runtime, Settings, guide, npm lock and Windows manifest agree on the release version', () => {
   const manifest = readFileSync(new URL('../AppxManifest.xml', import.meta.url), 'utf8');
@@ -29,6 +29,6 @@ test('Every supported language supplies the current release notes without transl
     for (const [prefix, count] of [['updateChangelog', 4], ['updateFix', 6]]) {
       for (let i = 1; i <= count; i++) assert.ok(translations[prefix + i]?.trim(), language + ' ' + prefix + i);
     }
-    for (const [key, value] of Object.entries(release1315[language])) assert.equal(translations[key], value);
+    for (const [key, value] of Object.entries(release1320[language])) assert.equal(translations[key], value);
   }
 });
