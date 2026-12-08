@@ -73,7 +73,7 @@ const entry = [
   "qa.pdfFixture=async(count)=>{const doc=new jsPDF({unit:'pt',format:[400,600]});for(let i=0;i<count;i++){if(i)doc.addPage([400,600]);doc.setTextColor(200,0,0);doc.text('Synthetic PDF page '+(i+1),40,80);}return importPdfAsNotebook(new File([doc.output('arraybuffer')],'ready-pages.pdf',{type:'application/pdf'}));};",
   "qa.ink=(count)=>Array.from({length:count},(_,i)=>({id:'qa-stroke-'+i,tool:'pen',color:'#2563eb',width:3,points:[{x:30+i*15,y:30,pressure:0.5},{x:80+i*15,y:70,pressure:0.5}]}));",
   "qa.fixture=async(id,count=3)=>{const nb=await db.saveNotebook({id,name:'Synthetic QA notebook',pageCount:count,templateId:'blank',updatedAt:1});for(let i=0;i<count;i++)await db.savePage({id:id+'-p'+i,notebookId:id,pageIndex:i,templateId:'blank',pageWidth:480,pageHeight:620,strokes:[],textElements:[],imageElements:[],updatedAt:1});return nb;};",
-  "qa.fault=async({store,method='put',key,once=false,throwRead=false})=>{const connection=await db.openDB(),original=connection.transaction.bind(connection);let triggered=0;connection.transaction=(...args)=>{const tx=original(...args),getStore=tx.objectStore.bind(tx);tx.objectStore=name=>{const target=getStore(name);if(name===store){if(throwRead&&args[1]==='readonly'){target.get=()=>{throw new Error('Synthetic read failure');};const getIndex=target.index.bind(target);target.index=indexName=>{const index=getIndex(indexName);index.getAll=()=>{throw new Error('Synthetic read failure');};return index;};}else if(args[1]==='readwrite'){const action=target[method].bind(target);target[method]=value=>{const req=action(value);const id=typeof value==='object'?value.id||value.key:value;if((!key||key===id)&&(!once||!triggered)){triggered++;req.addEventListener('success',()=>tx.abort(),{once:true});}return req;};}}return target;};return tx;};return()=>{connection.transaction=original;return triggered;};};",
+  "qa.fault=async({store,method='put',key,once=false,throwRead=false})=>{const connection=await db.openDB(),original=connection.transaction.bind(connection);let triggered=0;const previousHook=qa.editorSaveHook;if(store==='pages'&&method==='put'&&!throwRead)qa.editorSaveHook=(command,reply,resume)=>{if((!key||command.page.id===key)&&(!once||!triggered)){triggered++;reply({error:'Synthetic worker save failure'});}else resume();};connection.transaction=(...args)=>{const tx=original(...args),getStore=tx.objectStore.bind(tx);tx.objectStore=name=>{const target=getStore(name);if(name===store){if(throwRead&&args[1]==='readonly'){target.get=()=>{throw new Error('Synthetic read failure');};const getIndex=target.index.bind(target);target.index=indexName=>{const index=getIndex(indexName);index.getAll=()=>{throw new Error('Synthetic read failure');};return index;};}else if(args[1]==='readwrite'){const action=target[method].bind(target);target[method]=value=>{const req=action(value);const id=typeof value==='object'?value.id||value.key:value;if((!key||key===id)&&(!once||!triggered)){triggered++;req.addEventListener('success',()=>tx.abort(),{once:true});}return req;};}}return target;};return tx;};return()=>{connection.transaction=original;qa.editorSaveHook=previousHook;return triggered;};};",
   "qa.holdCommit=async()=>{const connection=await db.openDB(),original=connection.transaction.bind(connection),descriptor=Object.getOwnPropertyDescriptor(IDBTransaction.prototype,'oncomplete');if(!descriptor?.set)throw new Error('Native IDB oncomplete setter is required');let armed=true;qa.releaseCommit=null;qa.restoreCommit=()=>{connection.transaction=original;};connection.transaction=(...args)=>{const tx=original(...args),stores=Array.isArray(args[0])?args[0]:[args[0]];if(armed&&args[1]==='readwrite'&&stores.includes('pages')){armed=false;Object.defineProperty(tx,'oncomplete',{configurable:true,get:()=>descriptor.get.call(tx),set:handler=>descriptor.set.call(tx,event=>{qa.releaseCommit=()=>handler.call(tx,event);})});}return tx;};};",
   "qa.clearSynthetic=async()=>{if(location.href!==" + JSON.stringify(origin) + ")throw new Error('Refusing non-QA origin');qa.unmount();await local.flushLocalSaves();history.notebookHistoryStore.clear();const connection=await db.openDB();await new Promise((resolve,reject)=>{const tx=connection.transaction(['folders','notebooks','pages','settings'],'readwrite');for(const name of ['folders','notebooks','pages','settings'])tx.objectStore(name).clear();tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});};"
 ].join('\n');
@@ -409,6 +409,7 @@ const entry = [
       const nb=await fixture('app-close',1);
       await page.evaluate(async()=>{
         qa.restoreClose=await qa.fault({store:'pages',key:'app-close-p0'});
+        qa.editorSaveHook=(_command,reply)=>reply({error:'Synthetic worker save failure'});
         const p=await qa.db.getPage('app-close-p0');
         await qa.local.pageSaveQueue.enqueue({...p,strokes:qa.ink(2)}).catch(()=>{});
         qa.mountApp();
@@ -417,7 +418,7 @@ const entry = [
       await page.evaluate(()=>qa.closeRequest({requestId:1}));
       assert.equal(await page.evaluate(()=>qa.replies.at(-1).success),false);
       assert.equal(await page.evaluate(async()=>(await qa.db.getPage('app-close-p0')).strokes.length),0);
-      await page.evaluate(()=>qa.restoreClose());
+      await page.evaluate(()=>{qa.restoreClose();qa.editorSaveHook=null;});
       await page.evaluate(()=>qa.closeRequest({requestId:2}));
       assert.equal(await page.evaluate(()=>qa.replies.at(-1).success),true);
       assert.equal(await page.evaluate(async()=>(await qa.db.getPage('app-close-p0')).strokes.length),2);
@@ -454,6 +455,8 @@ const entry = [
       await page.waitForFunction(()=>qa.closeRequest&&qa.library);
       await page.evaluate(async()=>{
         await qa.holdCommit();
+        // Hold the worker request until the test releases it; close must wait.
+        qa.editorSaveHook=(_command,_reply,resume)=>{qa.releaseCommit=()=>{qa.editorSaveHook=null;resume();};};
         const p=await qa.db.getPage('app-close-pending-p0');
         qa.pendingSave=qa.local.pageSaveQueue.enqueue({...p,strokes:qa.ink(3)});
         qa.pendingClose=qa.closeRequest({requestId:'pending-commit'});

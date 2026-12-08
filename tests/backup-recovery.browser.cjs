@@ -100,6 +100,8 @@ qa.holdScan=()=>{qa.scanGate=new Promise(resolve=>qa.releaseScan=resolve);};qa.s
   await check('Unsaved handwriting blocks import and stays queued for retry',async()=>{
    await reset();const before=await state();await page.evaluate(async()=>{const connection=await qa.db.openDB(),original=connection.transaction.bind(connection);qa.restoreTransaction=()=>connection.transaction=original;
     connection.transaction=(...args)=>{const tx=original(...args);if(args[1]==='readwrite'&&[...tx.objectStoreNames].includes('pages')){const get=tx.objectStore.bind(tx);tx.objectStore=name=>{const store=get(name);if(name==='pages'){const put=store.put.bind(store);store.put=value=>{const request=put(value);request.addEventListener('success',()=>tx.abort(),{once:true});return request;};}return store;};}return tx;};
+    qa.editorSaveHook=(_command,reply)=>reply({error:'Synthetic worker save failure'});
+    const restore=qa.restoreTransaction;qa.restoreTransaction=()=>{qa.editorSaveHook=null;restore();};
     const page=(await qa.db.getBackupNotebookSnapshot('a')).pages[0];try{await qa.local.pageSaveQueue.enqueue({...page,strokes:[{points:[{x:44,y:55}]}]});}catch(_){}
    });const result=await page.evaluate(folder=>qa.backup.restoreFromCloudBackup(folder),folder);assert.equal(result.reason,'backup-recovery-unsaved');assert.deepEqual(await state(),before);assert.equal(await page.evaluate(()=>qa.scans.length),0);assert.equal(await page.evaluate(()=>qa.local.getLocalSaveSnapshot().status),'error');
    await page.evaluate(async()=>{qa.restoreTransaction();await qa.local.flushLocalSaves({retry:true});});assert.equal((await state()).a.pages[0].strokes[0].points[0].x,44);

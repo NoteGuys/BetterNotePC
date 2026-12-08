@@ -1,4 +1,5 @@
-import { savePage, getPendingWriteCount, subscribePendingWrites, waitForPendingWrites } from './db.js';
+import { notifyBackupChange, getPendingWriteCount, subscribePendingWrites, waitForPendingWrites } from './db.js';
+import { createEditorSaveClient } from './editorSaveClient.js';
 import { notebookHistoryStore } from './notebookHistoryService.js';
 import {performanceMetrics} from '../utils/performanceMetrics.js';
 
@@ -104,11 +105,16 @@ export const createPageSaveQueue = (writePage) => {
   };
 };
 
-export const pageSaveQueue = createPageSaveQueue(page =>
-  page.__pdfOriginalOmitted
-    ? import('./editorPagesService.js').then(({ savePdfOwnerPage }) => savePdfOwnerPage(page))
-    : savePage(page, { preservePageIndex: true, requireExisting: true })
-);
+const editorWriter = createEditorSaveClient({ makeWorker: async () => {
+  const { default: PagesWorker } = await import('./editorPages.worker.js?worker&inline');
+  return new PagesWorker();
+} });
+export const pageSaveQueue = createPageSaveQueue(async page => {
+  await editorWriter.save(page);
+  // Worker transactions have their own module listeners. Notify this UI only
+  // after the worker acknowledges a committed transaction, never on request.
+  notifyBackupChange();
+});
 
 let localSnapshot;
 const localListeners = new Set();
@@ -116,6 +122,8 @@ const refreshLocalSnapshot = () => {
   const queued = pageSaveQueue.getSnapshot();
   const writes = getPendingWriteCount();
   const historyOperations = notebookHistoryStore.getPendingOperationCount();
+  if (localSnapshot && localSnapshot.pending === queued.pending && localSnapshot.failed === queued.failed &&
+      localSnapshot.writes === writes && localSnapshot.historyOperations === historyOperations) return;
   localSnapshot = Object.freeze({
     ...queued,
     status: queued.failed ? 'error' : queued.pending || writes || historyOperations ? 'saving' : 'saved',

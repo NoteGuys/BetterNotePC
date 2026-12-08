@@ -261,7 +261,9 @@ export const createBackupController = ({ getMetadata, getNotebook, waitForLocalS
     }, scheduleDelay); dirtyTimer.unref?.();
   };
   const markDirty = () => { generation++; metadataPending = true; publish(); schedule(); };
-  const localStateChanged = () => { publish(); };
+  const localStateChanged = () => {
+    if (snapshot.localSaving !== (getLocalState().status !== 'saved')) publish();
+  };
   const destinationChanged = async () => {
     targets = []; cachedDetails = null; lastFailure = null; retryPaused=false;failureCount=0; generation++; metadataPending = true; publish();
     await initialize(); schedule();

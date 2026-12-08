@@ -125,8 +125,9 @@ const entry="const qaEncodeBackupCommand = " + require('./helpers/recovery-worke
    const before=await fsp.readFile(path.join(driveDir,'Full_System','BetterNote_Latest_Backup.json'));
    await page.evaluate(async()=>{
     await qa.abortPageSave();const page=await qa.db.getPage('a-p0');
+    qa.editorSaveHook=(_command,reply)=>reply({error:'Synthetic worker save failure'});
     await qa.local.pageSaveQueue.enqueue({...page,strokes:[...page.strokes,{id:'queued-local-failure',tool:'pen',color:'#ef4444',width:2,points:[{x:50,y:80,pressure:.5},{x:100,y:100,pressure:.5}]}]}).catch(()=>{});
-    qa.restorePageSave();qa.calls=[];
+    qa.restorePageSave();qa.editorSaveHook=null;qa.calls=[];
    });
    assert.equal((await run()).success,false);assert.deepEqual(await page.evaluate(()=>qa.calls),[]);
    assert.deepEqual(await fsp.readFile(path.join(driveDir,'Full_System','BetterNote_Latest_Backup.json')),before);

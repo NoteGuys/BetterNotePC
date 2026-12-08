@@ -4,6 +4,17 @@ import {prepareNotebookBlob} from './notebookBlob.js';
 import { readPagePreviews } from './pagePreviewStorage.js';
 self.onmessage = async ({ data }) => {
   try {
+    if (data.action === 'save-editor') {
+      try {
+        const saved = await savePage(data.page, { preservePageIndex: true, requireExisting: true,
+          omittedFields: data.omittedFields, expectedUpdatedAt: data.expectedUpdatedAt });
+        self.postMessage({ requestId: data.requestId, updatedAt: saved.updatedAt });
+      } catch (error) {
+        self.postMessage({ requestId: data.requestId, ...(error.code === 'page-save-retry-full'
+          ? { retryFull: true } : { error: 'Page save failed' }) });
+      }
+      return;
+    }
     if (data.action === 'save-page') {
       const saved = await savePage(data.page, { preservePageIndex: true, requireExisting: true });
       const { pdfOriginal, ...page } = saved;

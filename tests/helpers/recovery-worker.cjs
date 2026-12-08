@@ -15,7 +15,9 @@ exports.setupRecoveryWorker = build => {
     }
     const bundled = await esbuild.build({ entryPoints: [path.join(root, 'src/services/' + args.path + '.worker.js')],
       bundle: true, write: false, format: 'iife', platform: 'browser', logLevel: 'silent', plugins:[{name:'offline-pdf-assets',setup:exports.setupPdfAssets}] });
-    return { contents: 'const source=' + JSON.stringify(bundled.outputFiles[0].text) + ';export default function(){const url=URL.createObjectURL(new Blob([source],{type:"text/javascript"}));try{return new Worker(url);}finally{URL.revokeObjectURL(url);}}', loader: 'js' };
+    // Fault injection must follow editor saves across the new worker boundary.
+    // Normal calls still use the actual worker/IndexedDB implementation.
+    return { contents: 'const source=' + JSON.stringify(bundled.outputFiles[0].text) + ';export default function(){const url=URL.createObjectURL(new Blob([source],{type:"text/javascript"}));try{const worker=new Worker(url),post=worker.postMessage.bind(worker);worker.postMessage=(command,...rest)=>{if(command.action==="save-editor"&&globalThis.qa?.editorSaveHook){globalThis.qa.editorSaveHook(command,result=>worker.dispatchEvent(new MessageEvent("message",{data:{requestId:command.requestId,...result}})),()=>post(command,...rest));}else post(command,...rest);};return worker;}finally{URL.revokeObjectURL(url);}}', loader: 'js' };
   });
 };
 // Playwright JSON bindings do not carry ArrayBuffers. Only the test transport uses Base64.

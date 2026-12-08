@@ -68,6 +68,9 @@ const getStore = async (storeName, mode = 'readonly') => {
 };
 
 const backupChangeListeners = new Set();
+export const notifyBackupChange = () => {
+  backupChangeListeners.forEach(listener => { try { listener(); } catch (_) {} });
+};
 export const subscribeBackupChanges = listener => {
   backupChangeListeners.add(listener);
   return () => backupChangeListeners.delete(listener);
@@ -103,7 +106,7 @@ const writeTransaction = (storeNames, operation) => {
         resolve(result);
         const names = Array.isArray(storeNames) ? storeNames : [storeNames];
         if (names.some(name => ['pages', 'notebooks', 'folders'].includes(name))) {
-          backupChangeListeners.forEach(listener => { try { listener(); } catch (_) {} });
+          notifyBackupChange();
         }
       };
       tx.onabort = () => reject(failure || tx.error || new Error('Local save aborted'));
@@ -554,7 +557,7 @@ export const getPage = async (pageId) => {
   });
 };
 
-export const savePage = (page, { preservePageIndex = false, requireExisting = false } = {}) =>
+export const savePage = (page, { preservePageIndex = false, requireExisting = false, omittedFields = [], expectedUpdatedAt } = {}) =>
   writeTransaction(['pages', 'notebooks'], (tx, done, abort) => {
     const pages = tx.objectStore('pages');
     const notebooks = tx.objectStore('notebooks');
@@ -564,9 +567,15 @@ export const savePage = (page, { preservePageIndex = false, requireExisting = fa
         abort(new Error('The page no longer exists'));
         return;
       }
+      if (omittedFields.length && (!existing || existing.updatedAt !== expectedUpdatedAt ||
+          omittedFields.some(field => !['imageElements', 'pdfPageImage', 'pdfOriginal', 'thumbnailUrl'].includes(field)))) {
+        abort(Object.assign(new Error('Page save revision mismatch'), { code: 'page-save-retry-full' }));
+        return;
+      }
       const { __pdfOriginalOmitted, ...pageData } = page;
       const saved = {
         ...pageData,
+        ...Object.fromEntries(omittedFields.filter(field => Object.hasOwn(existing, field)).map(field => [field, existing[field]])),
         ...(__pdfOriginalOmitted && existing?.pdfOriginal ? { pdfOriginal: existing.pdfOriginal } : {}),
         ...(preservePageIndex && existing ? { pageIndex: existing.pageIndex } : {}),
         updatedAt: nextUpdatedAt(page.updatedAt, existing?.updatedAt)
@@ -578,7 +587,7 @@ export const savePage = (page, { preservePageIndex = false, requireExisting = fa
       const notebook = notebookRequest.result;
       if (notebook) notebooks.put({ ...notebook, updatedAt: nextUpdatedAt(notebook.updatedAt, page.updatedAt) });
     };
-    if (preservePageIndex || requireExisting || page.__pdfOriginalOmitted) {
+    if (preservePageIndex || requireExisting || page.__pdfOriginalOmitted || omittedFields.length) {
       const existingRequest = pages.get(page.id);
       existingRequest.onsuccess = () => put(existingRequest.result);
     } else put();
