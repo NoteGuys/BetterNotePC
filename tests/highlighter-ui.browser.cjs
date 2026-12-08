@@ -61,7 +61,7 @@ module.exports=async({page,fixture,mount,flush,check,preview})=>{
   const input=page.locator('.bn-lasso-color-popover .bn-color-wheel input');
   assert.equal((await input.boundingBox()).width,24);
   assert.equal(await page.locator('.bn-lasso-color-swatch').count(),5);
-  assert.deepEqual(await page.locator('.bn-lasso-color-swatch').evaluateAll(items=>items.map(e=>e.style.backgroundColor)),await page.locator('.bn-quick-color-btn').evaluateAll(items=>items.map(e=>e.style.backgroundColor)));
+  assert.deepEqual(await page.locator('.bn-lasso-color-swatch').evaluateAll(items=>items.map(e=>e.style.backgroundColor)),await page.locator('.bn-quick-color-btn').evaluateAll(items=>items.map(e=>getComputedStyle(e,'::before').backgroundColor)));
   await page.screenshot({path:path.join(preview,'betternote-lasso-rainbow.png')});
   assert.equal(await page.locator('.bn-lasso-color-swatch').evaluateAll(items=>items.every(e=>{const r=e.getBoundingClientRect();return r.width===20&&r.height===20&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===e;})),true);
   assert.equal(await input.evaluate(el=>{const r=el.getBoundingClientRect();return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===el;}),true);
@@ -82,7 +82,7 @@ module.exports=async({page,fixture,mount,flush,check,preview})=>{
   const reopen=()=>page.locator('.bn-lasso-action-btn').filter({hasText:'Recolor'}).click();
   await reopen();
   assert.deepEqual(await page.locator('.bn-lasso-color-swatch').evaluateAll(items=>items.map(e=>e.style.backgroundColor)),
-    await page.locator('.bn-quick-color-btn').evaluateAll(items=>items.map(e=>e.style.backgroundColor)));
+    await page.locator('.bn-quick-color-btn').evaluateAll(items=>items.map(e=>getComputedStyle(e,'::before').backgroundColor)));
   const preset=await page.evaluate(()=>qa.toolbar.colorSlots[3]);
   await page.locator('.bn-lasso-color-swatch').nth(3).click();await flush();
   assert.equal(await page.evaluate(()=>qa.toolbar.activeColor),preset);

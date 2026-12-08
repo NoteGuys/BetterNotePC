@@ -36,7 +36,7 @@ await check('Settings '+lang+' switch, keyboard selection, stored choice and loc
  await selected.focus();await page.keyboard.press('Enter');assert.equal(await page.evaluate(()=>localStorage.getItem('betternote_language')),lang);
  assert.equal(await page.evaluate(()=>document.documentElement.dir),lang==='ar'?'rtl':'ltr');
  await page.screenshot({path:path.join(dir,'settings-'+lang+'.png')});
- await page.locator('.bn-settings-tab-item').nth(4).click();assert.equal(await page.locator('.bn-settings-body li').count(),10);assert.ok((await page.locator('.bn-settings-body').innerText()).includes(await word('updateFix1')));
+ await page.locator('.bn-settings-tab-item').last().click();assert.equal(await page.locator('.bn-settings-body li').count(),7);assert.ok((await page.locator('.bn-settings-body').innerText()).includes(await word('updateFix1')));
  await page.getByRole('button',{name:await word('diagnosticSave'),exact:true}).click();assert.equal(await page.evaluate(()=>qa.reportTitle),await word('diagnosticSave'));
  const box=await page.locator('.bn-settings-window').boundingBox();assert.ok(box.width>=900&&box.x>=0&&box.y>=0&&box.y+box.height<=913,JSON.stringify(box));
 });

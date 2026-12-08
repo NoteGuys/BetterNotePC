@@ -31,6 +31,16 @@ import { useLanguage } from '../../services/i18n';
 import { localizeNotebookCopyName } from '../../utils/notebookNames';
 import { queueNotebookCover } from '../../services/notebookCoverService';
 import { THUMBNAIL_COVER_ID } from '../../data/covers';
+import { createPenButtonGesture, createPenShortcutTracker, isPenContextClick, normalizePenShortcuts } from '../../utils/penShortcuts.js';
+
+const atStageEnd = (stage, direction) => direction === 'horizontal'
+  ? stage.scrollWidth - stage.clientWidth - stage.scrollLeft <= 2
+  : stage.scrollHeight - stage.clientHeight - stage.scrollTop <= 2;
+const pullDistance = (gesture, x, y, direction) => {
+  const left = gesture.x - x, up = gesture.y - y;
+  const [forward, sideways] = direction === 'horizontal' ? [left, up] : [up, left];
+  return forward > Math.abs(sideways) * 1.5 ? forward : 0;
+};
 
 export const NoteEditor = ({ 
   notebook, 
@@ -76,7 +86,10 @@ export const NoteEditor = ({
   const [initialPrefs] = useState(() => loadEditorPreferences());
 
   // Tools state (Restored from persistent preferences)
-  const [activeTool, setActiveTool] = useState(initialPrefs.activeTool || 'pen');
+  const [selectedTool, setSelectedTool] = useState(initialPrefs.activeTool || 'pen');
+  const [heldTool, setHeldTool] = useState(null);
+  const activeTool = heldTool || selectedTool;
+  const setActiveTool = tool => { setHeldTool(null); setSelectedTool(tool); };
   const [activeColor, setActiveColor] = useState(initialPrefs.activeColor || '#2563eb');
 
   const [colorSlots, setColorSlots] = useState(loadQuickColorSlots);
@@ -98,6 +111,7 @@ export const NoteEditor = ({
     shape: 3
   });
   const activeWidth = toolWidths[activeTool] || 4;
+  const selectedWidth = toolWidths[selectedTool] || 4;
 
   const handleToolWidthChange = (tool, width) => {
     setToolWidths(prev => {
@@ -122,9 +136,9 @@ export const NoteEditor = ({
   // Auto-save preferences whenever any tool or display setting changes
   useEffect(() => {
     saveEditorPreferences({
-      activeTool,
+      activeTool: selectedTool,
       activeColor,
-      activeWidth,
+      activeWidth: selectedWidth,
       toolWidths,
       activeShape,
       penNib,
@@ -139,9 +153,9 @@ export const NoteEditor = ({
       zoom
     });
   }, [
-    activeTool,
+    selectedTool,
     activeColor,
-    activeWidth,
+    selectedWidth,
     toolWidths,
     activeShape,
     penNib,
@@ -226,6 +240,30 @@ export const NoteEditor = ({
     if (wasScrolling) refreshVisiblePageRef.current();
   };
   const navigationRef = useRef(null);
+  const [endPullReady, setEndPullReady] = useState(false);
+  const duplicatingEndPage = useRef(false);
+  const shortcutTracker = useMemo(createPenShortcutTracker, [notebook.id]);
+  const shortcutGesture = useMemo(() => createPenButtonGesture(), [notebook.id]);
+  const shortcuts = useMemo(() => normalizePenShortcuts(initialPrefs.penShortcuts), [initialPrefs.penShortcuts]);
+  const handledShortcut = useRef(null);
+  const releaseHeldTool = useRef(false);
+  useEffect(() => {
+    const reset = () => {
+      shortcutGesture.reset();
+      shortcutTracker.reset();
+      handledShortcut.current = null;
+      releaseHeldTool.current = false;
+      setHeldTool(null);
+    };
+    const onVisibility = () => { if (document.hidden) reset(); };
+    window.addEventListener('blur', reset);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('blur', reset);
+      document.removeEventListener('visibilitychange', onVisibility);
+      shortcutGesture.reset();
+    };
+  }, [shortcutGesture, shortcutTracker]);
   if (!navigationRef.current) navigationRef.current = {
     guard: createTouchGuard(), tap: createTwoFingerTap(), wheelGate: createWheelPageGate(),
     pan: null, hand: null, pinch: null, frame: null, momentum: null, wheelFrame: null, wheelZoom: null, anchor: null
@@ -234,7 +272,10 @@ export const NoteEditor = ({
   const navigationLocked = () => !!(window.__bn_pen_active || window.__bn_drag_active);
   const clearNavigationPreview = () => {
     const content = stageContentRef.current;
-    if (content) { content.style.transform = ''; content.style.transformOrigin = ''; content.style.willChange = ''; }
+    if (content) { content.style.transform = ''; content.style.transformOrigin = ''; content.style.willChange = ''; clearEndPullPreview(); }
+  };
+  const clearEndPullPreview = () => {
+    if (stageContentRef.current) stageContentRef.current.style.translate = '';
   };
   const stopNavigationFrames = () => {
     nav.penMomentum = false;
@@ -246,6 +287,7 @@ export const NoteEditor = ({
     if (!nav.pinch) isPinchingActiveRef.current = false;
   };
   const resetNavigation = () => {
+    setEndPullReady(false);
     stopNavigationFrames(); clearNavigationPreview();
     const hand = nav.hand; nav.hand = null;
     if (hand?.target.hasPointerCapture(hand.id)) hand.target.releasePointerCapture(hand.id);
@@ -345,6 +387,38 @@ export const NoteEditor = ({
   const navigationTargetIsControl = target => !!target?.closest?.(
     'input, textarea, select, button, [contenteditable="true"], .bn-modal-backdrop, .bn-lasso-menu, .bn-whiteboard-viewport'
   );
+  const endPageForPull = stage => {
+    const last = pagesRef.current.at(-1);
+    if (!last || isWhiteboardPage(last, notebook.templateId) ||
+        isLoading || loadError || activeTool === 'snip' || historySession.getSnapshot().busy || duplicatingEndPage.current ||
+        isAddPageModalOpen || isExportModalOpen || !atStageEnd(stage, scrollDirection)) return null;
+    if (scrollDirection !== 'vertical' && pagesRef.current[currentPageIndexRef.current]?.id !== last.id) return null;
+    return last.id;
+  };
+  const updateEndPull = (gesture, stage, x, y) => {
+    if (!gesture.endPageId) return;
+    const distance = endPageForPull(stage) === gesture.endPageId ? pullDistance(gesture, x, y, scrollDirection) : 0;
+    gesture.pullPreview = distance > 8 ? Math.min(120, distance * .65) : 0;
+    setEndPullReady(distance >= 72);
+  };
+  const showEndPullPreview = gesture => {
+    const content = stageContentRef.current;
+    if (!content || !gesture.endPageId) return;
+    const offset = gesture.pullPreview;
+    content.style.translate = !offset ? '' : scrollDirection === 'horizontal' ? `-${offset}px 0` : `0 -${offset}px`;
+  };
+  const completeEndPull = (gesture, stage, x, y) => {
+    if (!gesture?.endPageId || endPageForPull(stage) !== gesture.endPageId ||
+        pullDistance(gesture, x, y, scrollDirection) < 72) return false;
+    duplicatingEndPage.current = true;
+    void handleDuplicatePage(pagesRef.current.length - 1, gesture.endPageId).catch(error => {
+      console.error('Page duplication failed:', error);
+      alert(t('localSavePageChangeFailed'));
+    }).finally(() => {
+      duplicatingEndPage.current = false;
+    });
+    return true;
+  };
   const handleStageTouchStart = e => {
     if (scrollDirection === 'horizontal' && isWhiteboardPage(pagesRef.current[currentPageIndexRef.current], notebook.templateId)) return;
     if (navigationTargetIsControl(e.target)) return;
@@ -354,14 +428,17 @@ export const NoteEditor = ({
     const touches = nav.guard.update(e.touches, navigationLocked());
     if (navigationLocked() || touches.length !== e.touches.length) { nav.tap.cancel(); return; }
     nav.tap.start(touches);
-    if (touches.length > 2) { settlePinch(); nav.pan = null; nav.tap.cancel(); nav.guard.block(); return; }
+    if (touches.length > 2) {
+      setEndPullReady(false); settlePinch(); nav.pan = null; nav.tap.cancel(); nav.guard.block(); return;
+    }
     const stage = stageRef.current;
     if (!stage) return;
     if (touches.length === 1) {
       const point = touches[0];
       nav.pan = { id: point.identifier, x: point.clientX, y: point.clientY, left: stage.scrollLeft, top: stage.scrollTop,
-        moved: false, vx: 0, vy: 0, time: performance.now(), lastX: point.clientX, lastY: point.clientY };
+        endPageId: endPageForPull(stage), moved: false, vx: 0, vy: 0, time: performance.now(), lastX: point.clientX, lastY: point.clientY };
     } else if (touches.length === 2) {
+      setEndPullReady(false);
       nav.pan = null; settlePinch();
       const point = touchSnapshot(touches), content = stageContentRef.current;
       if (!content) return;
@@ -374,7 +451,7 @@ export const NoteEditor = ({
     }
   };
   const handleStageTouchMove = e => {
-    if (navigationTargetIsControl(e.target)) return;
+    if (navigationTargetIsControl(e.target) && !nav.pan && !nav.pinch) return;
     if (nav.hand) { nav.guard.update(e.touches, true); nav.tap.cancel(); return; }
     const touches = nav.guard.update(e.touches, navigationLocked());
     if (navigationLocked()) { resetNavigation(); return; }
@@ -403,14 +480,18 @@ export const NoteEditor = ({
       pan.vx = (point.clientX - pan.lastX) / dt; pan.vy = (point.clientY - pan.lastY) / dt;
       pan.time = time; pan.lastX = point.clientX; pan.lastY = point.clientY;
       pan.nextLeft = pan.left - dx; pan.nextTop = pan.top - dy;
+      if (stageRef.current) updateEndPull(pan, stageRef.current, point.clientX, point.clientY);
       if (nav.frame === null) nav.frame = requestAnimationFrame(() => {
         nav.frame = null; const stage = stageRef.current;
-        if (nav.pan && stage && !navigationLocked()) { stage.scrollLeft = nav.pan.nextLeft; stage.scrollTop = nav.pan.nextTop; }
+        if (nav.pan && stage && !navigationLocked()) {
+          stage.scrollLeft = nav.pan.nextLeft; stage.scrollTop = nav.pan.nextTop;
+          showEndPullPreview(nav.pan);
+        }
       });
     }
   };
   const finishStageTouch = (e, cancelled) => {
-    if (navigationTargetIsControl(e.target)) return;
+    if (navigationTargetIsControl(e.target) && !nav.pan && !nav.pinch) return;
     if (nav.hand) { nav.guard.update(e.touches, true); nav.tap.cancel(); return; }
     const locked = navigationLocked();
     nav.guard.update(e.touches, locked);
@@ -427,11 +508,15 @@ export const NoteEditor = ({
       handleUndo(); showGestureToast(t('twoFingerUndoToast', 'ย้อนกลับ (แตะ 2 นิ้ว 2 ครั้ง) ↶'));
     }
     nav.pan = null;
+    setEndPullReady(false);
+    clearEndPullPreview();
     if (nav.frame !== null) cancelAnimationFrame(nav.frame);
     nav.frame = null;
     const stage = stageRef.current;
     if (pan?.moved && stage && !locked) {
       stage.scrollLeft = pan.nextLeft; stage.scrollTop = pan.nextTop;
+      const released = Array.from(e.changedTouches).find(point => point.identifier === pan.id);
+      if (!cancelled && released && completeEndPull(pan, stage, released.clientX, released.clientY)) return;
       // Only a recent, intentional release carries momentum. Cancellation never does.
       if (!cancelled && performance.now() - pan.time < 80) {
         let vx = Math.max(-2.5, Math.min(2.5, pan.vx)), vy = Math.max(-2.5, Math.min(2.5, pan.vy)), last = performance.now();
@@ -460,6 +545,7 @@ export const NoteEditor = ({
     resetNavigation();
     const stage = stageRef.current;
     nav.hand = { id: e.pointerId, pointerType: e.pointerType, target: stage, x: e.clientX, y: e.clientY,
+      endPageId: e.pointerType === 'pen' || e.pointerType === 'mouse' ? endPageForPull(stage) : null,
       samples: [{ x: e.clientX, y: e.clientY, time: performance.now() }],
       left: stage.scrollLeft, top: stage.scrollTop, nextLeft: stage.scrollLeft, nextTop: stage.scrollTop };
     stage.setPointerCapture(e.pointerId);
@@ -476,9 +562,13 @@ export const NoteEditor = ({
     }
     hand.nextLeft = hand.left - (e.clientX - hand.x);
     hand.nextTop = hand.top - (e.clientY - hand.y);
+    updateEndPull(hand, hand.target, e.clientX, e.clientY);
     if (nav.frame === null) nav.frame = requestAnimationFrame(() => {
       nav.frame = null;
-      if (nav.hand === hand) { hand.target.scrollLeft = hand.nextLeft; hand.target.scrollTop = hand.nextTop; }
+      if (nav.hand === hand) {
+        hand.target.scrollLeft = hand.nextLeft; hand.target.scrollTop = hand.nextTop;
+        showEndPullPreview(hand);
+      }
     });
     e.preventDefault();
   };
@@ -490,9 +580,12 @@ export const NoteEditor = ({
       hand.target.scrollTop = hand.top - (e.clientY - hand.y);
     }
     nav.hand = null;
+    setEndPullReady(false);
+    clearEndPullPreview();
     stopNavigationFrames();
     if (hand.target.hasPointerCapture(hand.id)) hand.target.releasePointerCapture(hand.id);
     refreshVisiblePageRef.current();
+    if (e.type === 'pointerup' && !navigationLocked() && completeEndPull(hand, hand.target, e.clientX, e.clientY)) return;
     // Pen hand gestures use the stable stage for both dragging and inertia.
     // Cancellation, a held pen, and mouse dragging must never start a fling.
     const samples = hand.samples, first = samples[0], last = samples[samples.length - 1];
@@ -523,6 +616,82 @@ export const NoteEditor = ({
       nav.penMomentum = true;
       nav.momentum = requestAnimationFrame(momentum);
     }
+  };
+
+  const cancelPenShortcut = event => {
+    if (event.pointerType !== 'pen') return;
+    shortcutTracker.reset();
+    shortcutGesture.reset();
+    handledShortcut.current = null;
+    if (releaseHeldTool.current) queueMicrotask(() => {
+      releaseHeldTool.current = false;
+      setHeldTool(null);
+    });
+  };
+  const penShortcutAllowed = target => !isAddPageModalOpen && !isExportModalOpen &&
+    !target.closest?.('button, input, select, textarea, [contenteditable="true"], .bn-lasso-menu') &&
+    !navigationLocked() && !nav.hand && !nav.pinch && !nav.pan && !historySession.getSnapshot().busy;
+  const runPenAction = action => {
+    if (action === 'undo') handleUndo();
+    else if (action === 'redo') handleRedo();
+    else setActiveTool(action);
+  };
+  const consumePenEvent = event => {
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  const handlePenShortcut = event => {
+    const input = shortcutTracker.read(event);
+    if (!input) return;
+    const previous = handledShortcut.current;
+    if (previous?.id === event.pointerId && (input.released & previous.signal)) {
+      previous.released = true;
+      previous.time = performance.now();
+      shortcutGesture.end(previous.signal);
+    }
+    if ((event.type === 'pointerup' || !navigationLocked() && !nav.hand) && releaseHeldTool.current) {
+      queueMicrotask(() => {
+        releaseHeldTool.current = false;
+        setHeldTool(null);
+      });
+    }
+    if (event.type === 'pointerup' || input.eraser) return;
+    const signal = input.signal;
+    if (!signal) {
+      if (previous?.id === event.pointerId && !previous.released && (event.buttons & previous.signal) &&
+          event.type === 'pointerdown' && previous.trigger !== 'hold' && !navigationLocked()) consumePenEvent(event);
+      return;
+    }
+    if (!penShortcutAllowed(event.target)) return;
+    const slot = signal === 2 ? 'primary' : signal === shortcuts.secondarySignal ? 'secondary' : null;
+    const action = slot && shortcuts[slot];
+    if (!action || action === 'default') return;
+    const trigger = shortcuts[slot + 'Trigger'];
+    if (trigger === 'hold' && !input.hover) return;
+    handledShortcut.current = { id: event.pointerId, signal, time: performance.now(), trigger };
+    consumePenEvent(event);
+    shortcutGesture.start(signal, trigger, () => {
+      if (trigger === 'hold') { releaseHeldTool.current = false; setHeldTool(action); }
+      else if (penShortcutAllowed(event.target)) runPenAction(action);
+    }, () => {
+      if (navigationLocked() || nav.hand) releaseHeldTool.current = true;
+      else setHeldTool(null);
+    });
+  };
+  const handlePenContextMenu = event => {
+    const native = event.nativeEvent;
+    if (!isPenContextClick(native)) return;
+    const previous = handledShortcut.current;
+    if (previous?.id === native.pointerId && (!previous.released || performance.now() - previous.time < 650)) {
+      consumePenEvent(event);
+      return;
+    }
+    // A context click alone cannot establish a press duration or release edge.
+    if (shortcuts.primaryInput !== 'menu' || shortcuts.primary === 'default' ||
+        !['press', 'single'].includes(shortcuts.primaryTrigger) ||
+        !penShortcutAllowed(event.target)) return;
+    consumePenEvent(event);
+    runPenAction(shortcuts.primary);
   };
 
   // Touchpad zoom is anchored and batched; one inertial scroll gesture flips at most one page.
@@ -1257,7 +1426,8 @@ export const NoteEditor = ({
     };
   }, [isLoading, scrollDirection, pages.length, isWhiteboardPage(currentPage, notebook.templateId)]);
 
-  const changePageStructure = (change, selectedPageId) => historySession.run(async () => {
+  const changePageStructure = (change, selectedPageId, requiredLastPageId) => historySession.run(async () => {
+    if (requiredLastPageId && pagesRef.current.at(-1)?.id !== requiredLastPageId) return false;
     const selectedBefore = pagesRef.current[currentPageIndexRef.current]?.id;
     const result = await commitPageStructure(change, selectedPageId);
     historySession.append({
@@ -1293,8 +1463,9 @@ export const NoteEditor = ({
   };
 
   // Duplicate a specific page (from thumbnail 3-dots or wherever)
-  const handleDuplicatePage = async (pageIndex = currentPageIndexRef.current) => {
+  const handleDuplicatePage = async (pageIndex = currentPageIndexRef.current, requiredLastPageId) => {
     const candidate = pagesRef.current[pageIndex];
+    if (requiredLastPageId && candidate?.id !== requiredLastPageId) return false;
     let sourcePage;
     try { sourcePage = candidate?.__unloaded ? await ensurePage(candidate.id) : candidate; }
     catch (_) { alert(t('localSavePageChangeFailed')); return false; }
@@ -1307,7 +1478,7 @@ export const NoteEditor = ({
       imageElements: structuredClone(sourcePage.imageElements || []),
       updatedAt: Date.now()
     };
-    return changePageStructure({ kind: 'insert', page: clonedPage, afterPageId: sourcePage.id }, clonedPage.id);
+    return changePageStructure({ kind: 'insert', page: clonedPage, afterPageId: sourcePage.id }, clonedPage.id, requiredLastPageId);
   };
 
   // Insert Blank Page after a specific index
@@ -1491,12 +1662,19 @@ export const NoteEditor = ({
           onTouchMove={handleStageTouchMove}
           onTouchEnd={handleStageTouchEnd}
           onTouchCancel={handleStageTouchCancel}
+          onPointerDownCapture={handlePenShortcut}
+          onPointerMoveCapture={handlePenShortcut}
+          onPointerUpCapture={handlePenShortcut}
+          onPointerCancelCapture={cancelPenShortcut}
+          onPointerLeave={cancelPenShortcut}
+          onContextMenuCapture={handlePenContextMenu}
           onPointerDown={handleStagePointerDown}
           onPointerMove={handleStagePointerMove}
           onPointerUp={handleStagePointerEnd}
           onPointerCancel={handleStagePointerEnd}
           onLostPointerCapture={handleStagePointerEnd}
         >
+          {endPullReady && <div className="bn-end-pull-hint" role="status">{t('releaseToDuplicatePage')}</div>}
           {/* Floating Gesture Toast for Two-Finger Tap Undo */}
           {gestureToast && (
             <div className="bn-gesture-toast">

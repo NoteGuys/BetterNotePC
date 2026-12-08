@@ -1,0 +1,6 @@
+What's new in BetterNote 1.3.5.0
+
+• Assign supported pen side buttons to Undo, Redo, or your favorite tools. The input test and illustrated guide help you set up Surface Pen and compatible third-party pens.
+• Keep writing past the final page. Pull up in Vertical mode or left in Horizontal mode, then release to duplicate the page. The page moves with your drag before you release.
+• Improved stylus taps on the color palette and custom color picker.
+• Handwriting saves in the background and copies less data when the page's images and PDF content are unchanged.

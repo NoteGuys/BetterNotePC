@@ -119,7 +119,7 @@ export const EditorToolbar = ({
   onCaptureFullPage
 }) => {
   const { t, language } = useLanguage();
-  const penTap = usePenButtonTap();
+  const penTap = usePenButtonTap('button, .bn-color-wheel input[type="color"]');
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [tempTitle, setTempTitle] = useState(notebookTitle);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
@@ -661,8 +661,10 @@ export const EditorToolbar = ({
               return (
                 <button
                   key={`${col}-${idx}`}
+                  type="button"
                   className={`bn-quick-color-btn ${isSelected ? 'bn-quick-color-active' : ''}`}
-                  style={{ backgroundColor: col }}
+                  style={{ '--bn-swatch-color': col }}
+                  aria-pressed={isSelected}
                   onClick={() => handleSelectSlotColor(col)}
                   title={t('colorSlotTitle', `สีสล็อต #${idx + 1}: ${col}`, { slot: idx + 1, color: col })}
                 />

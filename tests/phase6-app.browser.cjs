@@ -116,6 +116,33 @@ if(!base||!path.isAbsolute(base))throw Error('Isolated QA directory required');
   assert.ok(!consoleErrors.some(s=>s.includes('bnote.worker')&&s.includes('Refused')));
   console.log('PASS packaged production Library imports the just-saved .bnote under actual file origin/CSP');
 
+  await page.locator('.bn-gn-notebook-card').filter({hasText:'Packed QA'}).locator('.bn-gn-book-wrapper').click();
+  const canvas = page.locator('.bn-layer-active').first();
+  await canvas.waitFor();
+  const bounds = await canvas.boundingBox();
+  assert.ok(bounds);
+  const x = Math.max(bounds.x + 30, 80);
+  const y = Math.max(bounds.y + 30, 150);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 55, y + 30, {steps: 8});
+  await page.mouse.up();
+  await page.waitForFunction(() => new Promise(resolve => {
+    const db = indexedDB.open('BetterNoteDB');
+    db.onerror = () => resolve(false);
+    db.onsuccess = () => {
+      const connection = db.result;
+      const pages = connection.transaction('pages').objectStore('pages').getAll();
+      pages.onsuccess = () => {
+        connection.close();
+        resolve(pages.result.some(record => record.textElements?.some(item => item.text === 'ภาษาไทย 0') && record.strokes?.length));
+      };
+      pages.onerror = () => { connection.close(); resolve(false); };
+    };
+  }));
+  await page.locator('.bn-tab-home-btn').click();
+  console.log('PASS packaged editor commits new handwriting with its background save worker');
+
   if(artifactAsar){
    await page.locator('.bn-sidebar-nav button').nth(2).click();
    await page.waitForSelector('.bn-guide-category-grid');
@@ -133,11 +160,11 @@ if(!base||!path.isAbsolute(base))throw Error('Isolated QA directory required');
   await page.locator('button.bn-gn-icon-btn').filter({has:page.locator('svg.lucide-settings')}).click();
   await page.locator('.bn-settings-tab-item').last().click();
   await page.waitForFunction(version=>document.body.innerText.includes('Version '+version),require('../package.json').build.buildVersion);
-  assert.equal(await page.locator('.bn-settings-card li').count(),10);
-  assert.ok((await page.locator('.bn-modal-card').innerText()).includes('Microsoft Edge'));
+  assert.equal(await page.locator('.bn-settings-card li').count(),7);
+  assert.ok((await page.locator('.bn-modal-card').innerText()).includes('Configure supported pen side buttons'));
   await page.screenshot({path:path.join(dir,'current-version.png')});
   await page.locator('.bn-modal-close-btn').click();
-  console.log('PASS actual Settings shows '+require('../package.json').build.buildVersion+' and its 10 release notes');
+  console.log('PASS actual Settings shows '+require('../package.json').build.buildVersion+' and its 7 release notes');
   const rejected=await page.evaluate(()=>electronAPI.scanBackupFolder('relative'));assert.equal(rejected.reason,'invalid-request');
   const denied=await page.evaluate(()=>electronAPI.openExternal('file:///C:/Windows'));assert.equal(denied.success,false);
   assert.equal((await page.evaluate(()=>electronAPI.openGoogleSignIn())).reason,'coming-soon');

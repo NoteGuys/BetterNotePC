@@ -8,6 +8,7 @@ const native=process.env.BETTERNOTE_QA_NAV_ELECTRON==='1';
 const entry=String.raw`
 import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';
 import {NoteEditor} from './src/components/Editor/NoteEditor.jsx';
+import {PenShortcutSettings} from './src/components/Library/PenShortcutSettings.jsx';
 import * as db from './src/services/db.js';import {flushLocalSaves} from './src/services/localSaveService.js';
 import {setAppLanguage} from './src/services/i18n.js';setAppLanguage('en');
 window.qa={db,flushLocalSaves,boards:new Map(),frames:new Map(),frameId:0,holdFrames:false,boardRenders:0,zoomCalls:0,changes:[],alerts:[]};
@@ -18,9 +19,13 @@ window.requestAnimationFrame=fn=>{if(!qa.holdFrames)return raf(fn);const id=--qa
 window.cancelAnimationFrame=id=>{if(id<0)qa.frames.delete(id);else cancel(id);};
 qa.flushFrame=()=>{const list=[...qa.frames.values()];qa.frames.clear();for(const fn of list)fn(performance.now());};
 let renderer;qa.unmount=()=>{if(renderer){flushSync(()=>renderer.unmount());renderer=null;}qa.frames.clear();qa.holdFrames=false;qa.toolbar=null;qa.boards.clear();};
-qa.mount=async({whiteboard=false,vertical=false,zoom=1,count=5,mixedSizes=false,initialPage=0}={})=>{
+qa.mountPenSettings=(reset=true)=>{
+ qa.unmount();if(reset)localStorage.removeItem('betternote_user_preferences');
+ renderer=createRoot(document.getElementById('root'));renderer.render(React.createElement(PenShortcutSettings));
+};
+qa.mount=async({whiteboard=false,vertical=false,zoom=1,count=5,mixedSizes=false,initialPage=0,penShortcuts}={})=>{
  qa.unmount();window.__bn_pen_active=false;window.__bn_drag_active=false;window.__bn_pen_last_time=0;
- localStorage.setItem('betternote_user_preferences',JSON.stringify({activeTool:'pen',scribbleToErase:false,zoom,scrollDirection:vertical?'vertical':'horizontal'}));
+ localStorage.setItem('betternote_user_preferences',JSON.stringify({activeTool:'pen',scribbleToErase:false,zoom,scrollDirection:vertical?'vertical':'horizontal',penShortcuts}));
  const id='navigation-'+crypto.randomUUID(),nb=await db.saveNotebook({id,name:'Synthetic navigation',pageCount:count,templateId:'blank'});
  for(let i=0;i<count;i++)await db.savePage({id:id+'-p'+i,notebookId:id,pageIndex:i,templateId:whiteboard?'whiteboard':'blank',sizeId:whiteboard?'whiteboard':undefined,pageWidth:800,pageHeight:mixedSizes&&i%2?650:1100,strokes:[],imageElements:[],textElements:[]});
  qa.id=id;qa.changes=[];renderer=createRoot(document.getElementById('root'));
@@ -87,7 +92,7 @@ const plugins=[{name:'actual-navigation-components',setup(build){
  page.on('pageerror',e=>errors.push(e.message));await context.route(/^https?:\/\//,r=>r.abort());
  await page.addScriptTag({content:bundle.outputFiles[0].text});
  const mount=async options=>{await page.evaluate(o=>qa.mount(o),options);await page.waitForFunction(()=>qa.toolbar&&qa.boards.size);await page.waitForTimeout(100);};
- const check=async(name,fn)=>{if(process.env.BETTERNOTE_QA_NAV_FILTER&&!name.includes(process.env.BETTERNOTE_QA_NAV_FILTER))return;await fn();passed.push(name);console.log('PASS '+name);};
+ const check=async(name,fn)=>{if(process.env.BETTERNOTE_QA_NAV_FILTER&&!new RegExp(process.env.BETTERNOTE_QA_NAV_FILTER,'i').test(name))return;await fn();passed.push(name);console.log('PASS '+name);};
  const state=()=>page.evaluate(()=>qa.state());
  const settle=()=>page.waitForTimeout(80);
  if(process.env.BETTERNOTE_QA_NAV_BENCH==='1'){
@@ -445,6 +450,267 @@ const plugins=[{name:'actual-navigation-components',setup(build){
   const stopped=await state();assert.ok(stopped.index>=2,JSON.stringify({stopped,changes:await page.evaluate(()=>qa.changes)}));
   await page.waitForTimeout(1100);assert.ok(Math.abs((await state()).top-stopped.top)<2);assert.equal((await state()).index,stopped.index);
   await page.evaluate(()=>qa.touch('touchcancel',[],[[92,600,600]],'stage'));
+ });
+ await check('End pull copies the last page content once and Undo/Redo works',async()=>{
+  await mount({vertical:true,count:2,initialPage:1});
+  const end=()=>page.evaluate(()=>{const stage=qa.target('stage');stage.scrollTop=stage.scrollHeight;});
+  await page.evaluate(async()=>{
+   const board=qa.boards.get(qa.id+'-p1');
+   await board.onStrokesChange([{id:'last-ink',tool:'pen',color:'#2563eb',width:2,points:[{x:20,y:20},{x:90,y:100}]}]);
+   await board.onTextElementsChange([{id:'last-text',text:'Copy this',x:50,y:70}]);
+   await board.onImageElementsChange([{id:'last-image',src:'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=',x:10,y:10,width:16,height:16}]);
+   await qa.flushLocalSaves();
+  });
+  await end();await settle();
+  const pull=(type,y)=>page.evaluate(([type,y])=>qa.touch(type,type==='touchend'?[]:[[61,600,y]],[[61,600,y]],'stage'),[type,y]);
+  await pull('touchstart',630);await pull('touchmove',530);
+  await page.locator('.bn-end-pull-hint').waitFor();
+  await pull('touchmove',620);await pull('touchend',620);await settle();
+  assert.equal(await page.evaluate(async()=>(await qa.db.getPagesByNotebookId(qa.id)).length),2);
+  await page.evaluate(()=>{
+   const stage=qa.target('stage');stage.scrollTop=stage.scrollHeight;
+   qa.touch('touchstart',[[61,600,630]],[[61,600,630]],'stage');
+  });
+  await pull('touchmove',520);await pull('touchend',520);
+  await page.waitForFunction(()=>qa.state().index===2&&qa.toolbar.canUndo);
+  const stored=await page.evaluate(()=>qa.db.getPagesByNotebookId(qa.id));
+  assert.equal(stored.length,3);assert.notEqual(stored[2].id,stored[1].id);
+  assert.deepEqual(stored[2].strokes,stored[1].strokes);
+  assert.deepEqual(stored[2].textElements,stored[1].textElements);
+  assert.deepEqual(stored[2].imageElements,stored[1].imageElements);
+  await page.evaluate(()=>qa.toolbar.onUndo());await settle();
+  assert.equal(await page.evaluate(async()=>(await qa.db.getPagesByNotebookId(qa.id)).length),2);
+  await page.evaluate(()=>qa.toolbar.onRedo());await settle();
+  assert.equal(await page.evaluate(async()=>(await qa.db.getPagesByNotebookId(qa.id)).length),3);
+ });
+ await check('Pen hand mode duplicates only after releasing an intentional end pull',async()=>{
+  await mount({vertical:true,count:2,initialPage:1});
+  await page.locator('.bn-tool-btn').filter({has:page.locator('svg.lucide-hand')}).click();
+  const point=await page.evaluate(()=>{
+   const stage=qa.target('stage');stage.scrollTop=stage.scrollHeight;
+   const r=stage.getBoundingClientRect();
+   return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};
+  });
+  await settle();
+  const cdp=await context.newCDPSession(page);
+  const pen=(type,dy)=>cdp.send('Input.dispatchMouseEvent',{type,pointerType:'pen',button:'left',
+   buttons:type==='mouseReleased'?0:1,x:point.x,y:point.y+dy,force:type==='mouseReleased'?0:.5});
+  try {
+   await pen('mousePressed',0);await pen('mouseMoved',-100);
+   await page.locator('.bn-end-pull-hint').waitFor();
+   assert.equal(await page.evaluate(async()=>(await qa.db.getPagesByNotebookId(qa.id)).length),2);
+   await pen('mouseReleased',-100);
+   await page.waitForFunction(()=>qa.state().index===2);
+   assert.equal(await page.evaluate(async()=>(await qa.db.getPagesByNotebookId(qa.id)).length),3);
+  } finally { await cdp.detach(); }
+ });
+ await check('Pen barrel clicks switch tools once and ignore mouse and eraser signals',async()=>{
+  await mount({penShortcuts:{primary:'eraser',secondary:'pen',secondarySignal:8}});
+  const fire=(buttons,button,pointerType='pen',pressure=0)=>page.evaluate(args=>qa.target().dispatchEvent(
+   new PointerEvent('pointermove',{bubbles:true,cancelable:true,pointerId:101,isPrimary:true,...args})),{buttons,button,pointerType,pressure});
+  await fire(2,2,'mouse');await fire(32,5);await settle();
+  assert.equal(await page.evaluate(()=>qa.toolbar.activeTool),'pen');
+  await fire(2,2);await fire(2,-1);await fire(0,2);await settle();
+  assert.equal(await page.evaluate(()=>qa.toolbar.activeTool),'eraser');
+  await fire(8,3);await fire(0,3);await settle();
+  assert.equal(await page.evaluate(()=>qa.toolbar.activeTool),'pen');
+  assert.equal(await page.evaluate(()=>qa.strokeCount()),0);
+ });
+ await check('Pen shortcut settings detect a distinct second signal and persist both actions',async()=>{
+  await page.evaluate(()=>qa.mountPenSettings());
+  const controls=page.locator('.bn-pen-shortcut-choice select');
+  const target=page.locator('.bn-pen-shortcut-test');
+  const signal=buttons=>target.dispatchEvent('pointermove',{pointerType:'pen',pointerId:303,isPrimary:true,
+   button:buttons===2?2:buttons===8?3:-1,buttons,pressure:0});
+  assert.equal(await controls.count(),0);
+  await signal(2);await signal(0);
+  await controls.first().selectOption('eraser');
+  await signal(8);await signal(0);
+  await controls.nth(2).selectOption('pen');
+  const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem('betternote_user_preferences')).penShortcuts);
+  assert.equal(saved.primary,'eraser');assert.equal(saved.secondary,'pen');assert.equal(saved.secondarySignal,8);
+  assert.equal(saved.primaryReleased,true);assert.equal(saved.secondaryReleased,true);
+ });
+ await check('Pen shortcut settings switch diagrams and remember the selected model without resetting commands',async()=>{
+  await page.evaluate(()=>qa.mountPenSettings());
+  const model=page.getByLabel('Pen model',{exact:true});
+  const diagram=page.locator('.bn-pen-shortcut-diagram');
+  const actions=page.locator('.bn-pen-shortcut-choice select');
+  assert.equal(await model.inputValue(),'unspecified');
+  assert.equal(await diagram.getAttribute('data-pen-shape'),'generic');
+  await page.locator('.bn-pen-shortcut-test').evaluate(el=>el.dispatchEvent(new PointerEvent('contextmenu',
+   {bubbles:true,cancelable:true,pointerType:'pen',button:2})));
+  await actions.first().selectOption('eraser');
+  await model.selectOption('slim-2');
+  assert.equal(await diagram.getAttribute('data-pen-shape'),'slim-2');
+  assert.equal(await diagram.locator('.bn-pen-shortcut-callout').count(),2);
+  await model.selectOption('two-side');
+  assert.equal(await diagram.locator('.bn-pen-shortcut-callout').count(),2);
+  assert.equal(await actions.count(),1);
+  await model.selectOption('classroom-2');
+  assert.equal(await diagram.getAttribute('data-pen-shape'),'classroom-2');
+  assert.equal(await diagram.locator('.bn-pen-shortcut-callout-tail').count(),0);
+  assert.equal(await actions.first().inputValue(),'eraser');
+  await page.evaluate(()=>qa.mountPenSettings(false));
+  assert.equal(await model.inputValue(),'classroom-2');
+  await model.selectOption('unspecified');
+  assert.equal(await diagram.getAttribute('data-pen-shape'),'generic');
+  assert.equal(await actions.count(),1);
+  assert.equal(await actions.first().inputValue(),'eraser');
+ });
+ await check('Pen setup help opens by the model selector, explains every trigger, and closes with Escape',async()=>{
+  await page.evaluate(()=>qa.mountPenSettings());
+  const help=page.getByRole('button',{name:'How to Set Up'});
+  await help.click();
+  const dialog=page.getByRole('dialog',{name:'How to Set Up'});
+  await dialog.waitFor();
+  assert.equal(await dialog.locator('.bn-pen-help-diagram').count(),2);
+  assert.equal(await dialog.locator('dt').count(),6);
+  assert.match(await dialog.innerText(),/hold the side button and tap the screen once/);
+  const bounds=await dialog.evaluate(el=>{
+   const r=el.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2,w:innerWidth,h:innerHeight};
+  });
+  assert.ok(Math.abs(bounds.x-bounds.w/2)<2&&Math.abs(bounds.y-bounds.h/2)<2,JSON.stringify(bounds));
+  await page.keyboard.press('Escape');
+  assert.equal(await dialog.count(),0);
+  assert.equal(await help.evaluate(el=>el===document.activeElement),true);
+ });
+ for(const vertical of [false,true])await check('Hand Pan mouse drag lifts and duplicates the final page in '+(vertical?'vertical':'horizontal')+' mode',async()=>{
+  await mount({vertical,count:2,initialPage:1,zoom:.65});
+  await page.locator('.bn-tool-btn').filter({has:page.locator('svg.lucide-hand')}).click();
+  const stage=page.locator('.bn-editor-canvas-stage');
+  await stage.evaluate(el=>{el.scrollTop=el.scrollHeight;el.scrollLeft=el.scrollWidth;});
+  await settle();
+  const r=await stage.boundingBox(),x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);
+  const sheet=page.locator(vertical?'.bn-vertical-pages-stack':'.bn-horizontal-page-container');
+  const count=()=>page.evaluate(async()=>(await qa.db.getPagesByNotebookId(qa.id)).length);
+  const pull=distance=>page.mouse.move(x-(vertical?0:distance),y-(vertical?distance:0),{steps:5});
+  await page.mouse.move(x,y);await page.mouse.down();await pull(110);
+  await page.locator('.bn-end-pull-hint').waitFor();
+  assert.match(await sheet.evaluate(el=>el.style.translate),/-/);
+  assert.equal(await count(),2);
+  await pull(10);await page.mouse.up();
+  assert.equal(await sheet.evaluate(el=>el.style.translate),'');
+  assert.equal(await count(),2);
+  await page.mouse.move(x,y);await page.mouse.down();await pull(110);
+  await page.locator('.bn-end-pull-hint').waitFor();
+  await page.mouse.up();
+  await page.waitForFunction(()=>qa.state().index===2);
+  assert.equal(await count(),3);
+  assert.equal(await sheet.evaluate(el=>el.style.translate),'');
+ });
+ await check('End pull in horizontal mode previews the final sheet and duplicates only on release',async()=>{
+  const pull=(type,x,y=600)=>page.evaluate(([type,x,y])=>qa.touch(type,type==='touchend'?[]:[[61,x,y]],[[61,x,y]],'stage'),[type,x,y]);
+  const edge=()=>page.evaluate(()=>{const stage=qa.target('stage');stage.scrollLeft=stage.scrollWidth;});
+  const count=()=>page.evaluate(async()=>(await qa.db.getPagesByNotebookId(qa.id)).length);
+  const sheet=page.locator('.bn-horizontal-page-container');
+  await mount({count:2,zoom:.65});
+  await edge();await pull('touchstart',650);await pull('touchmove',540);await pull('touchend',540);
+  assert.equal(await count(),2);
+  await mount({count:2,initialPage:1,zoom:.65});
+  await edge();await pull('touchstart',650);await pull('touchmove',650,480);await pull('touchend',650,480);
+  assert.equal(await count(),2);
+  await edge();await pull('touchstart',650);await pull('touchmove',550);
+  await page.waitForFunction(()=>document.querySelector('.bn-horizontal-page-container')?.style.translate.startsWith('-65px'));
+  assert.equal(await count(),2);
+  await pull('touchmove',640);await pull('touchend',640);
+  assert.equal(await sheet.evaluate(el=>el.style.translate),'');
+  assert.equal(await count(),2);
+  await edge();await pull('touchstart',650);await pull('touchmove',550);await pull('touchend',550);
+  await page.waitForFunction(()=>qa.state().index===2);
+  assert.equal(await count(),3);
+  assert.equal(await sheet.evaluate(el=>el.style.translate),'');
+ });
+ await check('Pen shortcut settings learn typed right-click, warn on mouse-only events and identify eraser separately',async()=>{
+  await page.evaluate(()=>qa.mountPenSettings());
+  const target=page.locator('.bn-pen-shortcut-test');
+  const controls=page.locator('.bn-pen-shortcut-choice select');
+  await target.evaluate(el=>el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2})));
+  await target.getByText(/cannot tell/).waitFor();
+  assert.equal(await controls.count(),0);
+  await target.dispatchEvent('pointermove',{pointerType:'pen',pointerId:3,isPrimary:true,button:5,buttons:32});
+  await target.getByText(/eraser signal/).waitFor();
+  assert.equal(await controls.count(),0);
+  await target.evaluate(el=>el.dispatchEvent(new PointerEvent('contextmenu',{bubbles:true,cancelable:true,pointerType:'pen',button:2})));
+  await controls.first().selectOption('eraser');
+  assert.equal(await controls.count(),1);
+ });
+ await check('Learned pen right-click runs its shortcut, while mouse right-click still opens Paste',async()=>{
+  await mount({penShortcuts:{primary:'eraser',primaryInput:'menu'}});
+  const canvas=page.locator('.bn-layer-active');
+  await canvas.evaluate(el=>{
+   const r=el.getBoundingClientRect();
+   el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:r.left+70,clientY:r.top+70}));
+  });
+  await page.locator('.bn-floating-paste-menu').waitFor();
+  assert.equal(await page.evaluate(()=>qa.toolbar.activeTool),'pen');
+  await mount({penShortcuts:{primary:'eraser',primaryInput:'menu'}});
+  await canvas.evaluate(el=>el.dispatchEvent(new PointerEvent('contextmenu',
+   {bubbles:true,cancelable:true,pointerType:'pen',pointerId:181,button:2})));
+  await page.waitForFunction(()=>qa.toolbar.activeTool==='eraser');
+  assert.equal(await page.locator('.bn-floating-paste-menu').count(),0);
+ });
+ await check('A pen side button and contact in one event performs the command without leaving ink',async()=>{
+  await mount({penShortcuts:{primary:'eraser'}});
+  const canvas=page.locator('.bn-layer-active');
+  await canvas.dispatchEvent('pointerdown',{pointerType:'pen',pointerId:188,isPrimary:true,button:0,buttons:3,pressure:.5});
+  await page.waitForFunction(()=>qa.toolbar.activeTool==='eraser');
+  await canvas.dispatchEvent('pointerup',{pointerType:'pen',pointerId:188,isPrimary:true,button:0,buttons:0,pressure:0});
+  assert.equal(await page.evaluate(()=>qa.strokeCount()),0);
+ });
+ await check('Held pen tool restores on release and does not persist as the selected tool',async()=>{
+  await mount({penShortcuts:{primary:'eraser',primaryTrigger:'hold'}});
+  const canvas=page.locator('.bn-layer-active');
+  const dispatch=(type,buttons)=>canvas.dispatchEvent(type,{pointerType:'pen',pointerId:177,isPrimary:true,button:2,buttons,pressure:0});
+  await dispatch('pointerdown',2);
+  await page.waitForFunction(()=>qa.toolbar.activeTool==='eraser');
+  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('betternote_user_preferences')).activeTool),'pen');
+  await dispatch('pointerup',0);
+  await page.waitForFunction(()=>qa.toolbar.activeTool==='pen');
+  await dispatch('pointerdown',2);
+  await page.waitForFunction(()=>qa.toolbar.activeTool==='eraser');
+  await canvas.dispatchEvent('pointercancel',{pointerType:'pen',pointerId:177});
+  await page.waitForFunction(()=>qa.toolbar.activeTool==='pen');
+ });
+ await check('Pen shortcut Undo acts once while a button is pressed',async()=>{
+  await mount({penShortcuts:{primary:'undo'}});
+  await page.evaluate(()=>{qa.ink();qa.ink();});await settle();
+  assert.equal(await page.evaluate(()=>qa.strokeCount()),2);
+  await page.evaluate(()=>{
+   const send=(type,buttons,button)=>qa.target().dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,
+    pointerType:'pen',pointerId:202,isPrimary:true,buttons,button,pressure:0}));
+   send('pointerdown',2,2);
+   for(let i=0;i<10;i++)send('pointermove',2,-1);
+   send('pointerup',0,2);
+  });
+  await page.evaluate(()=>qa.flushLocalSaves());
+  assert.equal(await page.evaluate(()=>qa.strokeCount()),1);
+ });
+ await check('Pen tap on a fixed quick-color swatch changes the current ink',async()=>{
+  await mount({});
+  const swatch=page.locator('.bn-color-wheel-group .bn-quick-color-btn').nth(2);
+  await swatch.evaluate(el=>{
+   const r=el.getBoundingClientRect();
+   for(const type of ['pointerdown','pointerup'])el.dispatchEvent(new PointerEvent(type,
+    {bubbles:true,cancelable:true,pointerType:'pen',pointerId:105,button:0,buttons:type==='pointerdown'?1:0,
+     clientX:r.left+r.width/2,clientY:r.top+r.height/2}));
+  });
+  assert.equal(await swatch.getAttribute('aria-pressed'),'true');
+  await page.evaluate(()=>qa.ink());await page.evaluate(()=>qa.flushLocalSaves());
+  assert.equal(await page.evaluate(async()=>(await qa.db.getPagesByNotebookId(qa.id))[0].strokes[0].color),'#dc2626');
+ });
+ await check('Pen tap also activates the toolbar rainbow input exactly once',async()=>{
+  await mount({});
+  const input=page.locator('.bn-color-wheel-group input[type="color"]');
+  const clicks=await input.evaluate(el=>{
+   let count=0;el.addEventListener('click',e=>{e.preventDefault();count++;});
+   const r=el.getBoundingClientRect();
+   for(const type of ['pointerdown','pointerup'])el.dispatchEvent(new PointerEvent(type,
+    {bubbles:true,cancelable:true,pointerType:'pen',pointerId:108,button:0,buttons:type==='pointerdown'?1:0,
+     clientX:r.left+r.width/2,clientY:r.top+r.height/2}));
+   return count;
+  });
+  assert.equal(clicks,1);
  });
  await check('No unhandled renderer errors during offline navigation',async()=>assert.deepEqual(errors,[]));
  await page.evaluate(()=>qa.unmount());await page.evaluate(()=>qa.flushLocalSaves());
