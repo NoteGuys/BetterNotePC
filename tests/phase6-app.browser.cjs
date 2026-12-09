@@ -1,5 +1,5 @@
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const {_electron}=require(process.env.BETTERNOTE_PLAYWRIGHT_PATH||'playwright');
+const {_electron,chromium}=require(process.env.BETTERNOTE_PLAYWRIGHT_PATH||'playwright');
 const root=path.resolve(__dirname,'..'),base=process.env.BETTERNOTE_QA_TEMP;
 if(!base||!path.isAbsolute(base))throw Error('Isolated QA directory required');
 (async()=>{
@@ -118,7 +118,9 @@ if(!base||!path.isAbsolute(base))throw Error('Isolated QA directory required');
 
   await page.locator('.bn-gn-notebook-card').filter({hasText:'Packed QA'}).locator('.bn-gn-book-wrapper').click();
   const canvas = page.locator('.bn-layer-active').first();
-  await canvas.waitFor();
+  await canvas.waitFor({timeout:10000}).catch(async error=>{
+   throw new Error(JSON.stringify({errors,consoleErrors,screen:(await page.locator('body').innerText()).slice(0,700)}),{cause:error});
+  });
   const bounds = await canvas.boundingBox();
   assert.ok(bounds);
   const x = Math.max(bounds.x + 30, 80);
@@ -143,6 +145,66 @@ if(!base||!path.isAbsolute(base))throw Error('Isolated QA directory required');
   await page.locator('.bn-tab-home-btn').click();
   console.log('PASS packaged editor commits new handwriting with its background save worker');
 
+  await page.locator('.bn-gn-notebook-card').filter({hasText:'Packed QA'}).locator('.bn-gn-book-wrapper').click();
+  await page.locator('.bn-tool-btn').filter({has:page.locator('svg.lucide-type')}).click();
+  await page.locator('.bn-layer-active').first().click({position:{x:140,y:130}});
+  const textBox=page.locator('.bn-text-input');
+  await textBox.fill('Styled ทดสอบ');
+  await page.keyboard.press('Control+a');
+  const format=page.getByRole('toolbar',{name:'Text formatting'});
+  await format.getByRole('button',{name:'Bold',exact:true}).click();
+  await format.getByRole('button',{name:'Text color',exact:true}).click();
+  await format.getByLabel('Choose a color from the color wheel').fill('#be406a');
+  await format.getByRole('button',{name:'Apply',exact:true}).click();
+  await page.keyboard.press('Escape');
+  await page.locator('.bn-btn-export-pdf').click();
+  await page.locator('.bn-export-menu button').last().click();
+  const richBnote=path.join(dir,'docs','Rich text QA.bnote');
+  await app.evaluate(({dialog},file)=>{dialog.showSaveDialog=async()=>({filePath:file});},richBnote);
+  await page.getByRole('button',{name:'Download .bnote'}).click();
+  await page.waitForFunction(()=>!document.querySelector('.bn-export-dialog button:disabled'));
+  const {decodeBnote}=await import('../electron/bnoteFormat.js');
+  const portable=decodeBnote(new Uint8Array(fs.readFileSync(richBnote)));
+  const rich=portable.pages[0].textElements.find(item=>item.text==='Styled ทดสอบ');
+  assert.deepEqual(rich.runs,[{text:'Styled ทดสอบ',style:{bold:true,color:'#be406a'}}]);
+  const pdfFile=path.join(dir,'docs','Rich text QA.pdf');
+  await app.evaluate(({BrowserWindow},file)=>{
+   const session=BrowserWindow.getAllWindows()[0].webContents.session;
+   globalThis.qaPdfDownloaded=false;
+   session.once('will-download',(_event,item)=>{
+    item.setSavePath(file);
+    item.once('done',(_done,state)=>{globalThis.qaPdfDownloaded=state==='completed';});
+   });
+  },pdfFile);
+  await page.getByRole('button',{name:'Download page (.pdf)'}).click();
+  for(let i=0;i<50&&!await app.evaluate(()=>globalThis.qaPdfDownloaded);i++)await page.waitForTimeout(100);
+  assert.ok(await app.evaluate(()=>globalThis.qaPdfDownloaded));
+  const {PDFDocument}=require('pdf-lib');
+  assert.equal((await PDFDocument.load(fs.readFileSync(pdfFile))).getPageCount(),1);
+  if(process.env.BETTERNOTE_QA_PDF_EDGE){
+   const edge=await chromium.launch({headless:true,executablePath:process.env.BETTERNOTE_QA_PDF_EDGE});
+   try {
+    const viewer=await edge.newPage();
+    await viewer.goto(require('node:url').pathToFileURL(pdfFile).href);
+    await viewer.locator('embed[type="application/pdf"]').waitFor({state:'attached'});
+   } finally { await edge.close(); }
+  }
+  console.log('PASS native PDF exports a page with formatted text');
+  await page.locator('[data-export-close]').click();
+  await page.locator('.bn-tab-home-btn').click();
+  await page.locator('input[accept=".bnote"]').setInputFiles(richBnote);
+  await page.waitForFunction(()=>new Promise(resolve=>{
+   const request=indexedDB.open('BetterNoteDB');
+   request.onerror=()=>resolve(false);
+   request.onsuccess=()=>{
+    const database=request.result;
+    const pages=database.transaction('pages').objectStore('pages').getAll();
+    pages.onsuccess=()=>{database.close();resolve(pages.result.filter(p=>p.textElements?.some(t=>t.runs?.[0]?.text==='Styled ทดสอบ'&&t.runs[0].style.color==='#be406a')).length===2);};
+    pages.onerror=()=>{database.close();resolve(false);};
+   };
+  }));
+  console.log('PASS production rich text editor loads offline and preserves formatting through actual .bnote export/import');
+
   if(artifactAsar){
    await page.locator('.bn-sidebar-nav button').nth(2).click();
    await page.waitForSelector('.bn-guide-category-grid');
@@ -165,6 +227,76 @@ if(!base||!path.isAbsolute(base))throw Error('Isolated QA directory required');
   await page.screenshot({path:path.join(dir,'current-version.png')});
   await page.locator('.bn-modal-close-btn').click();
   console.log('PASS actual Settings shows '+require('../package.json').build.buildVersion+' and its 7 release notes');
+  if (process.env.BETTERNOTE_QA_LIBRARY_BACKUP === '1') {
+   const {createHash}=require('node:crypto');
+   const {PDFDocument}=require('pdf-lib');
+   const original=await PDFDocument.create();
+   for(let i=0;i<91;i++)original.addPage([400,500]).drawText(`QA page ${i+1}`,{x:25,y:450});
+   const originalPdf=Buffer.from(await original.save());
+   const originalDigest=createHash('sha256').update(originalPdf).digest('hex');
+   // Large on disk, with one real original/digest and synthetic preview payloads.
+   const largeFile=path.join(dir,'docs','Large Library QA.json');
+   const stream=fs.openSync(largeFile,'wx');
+   const padding='A'.repeat(3*1048576);
+   const richRuns=[{text:'Thai ',style:{}},{text:'ทดสอบ',style:{bold:true,color:'#dc2626'}}];
+   try {
+    fs.writeSync(stream,'{"version":1,"appName":"BetterNote","exportDate":"2026-12-09T12:00:00Z","folders":[{"id":"qa-folder","name":"Backup QA folder","isFavorite":true},{"id":"qa-trash","name":"Backup QA trash","isDeleted":true}],"notebooks":[{"id":"qa-large","name":"Backup QA 91 pages","folderId":"qa-folder","pageCount":91,"isFavorite":true,"pages":[');
+    for(let i=0;i<91;i++){
+     const data={id:`qa-large-${i}`,pageIndex:i,notebookId:'qa-large',pageWidth:800,pageHeight:1000,
+      pdfPageImage:'data:image/jpeg;base64,'+padding,pdfLazyRaster:1,pdfOriginalId:'qa-original',pdfOriginalDigest:originalDigest,pdfPageNumber:i+1,
+      isFavorite:i===5,strokes:[{id:'ink',points:[{x:1,y:2},{x:3,y:4}]}],
+      textElements:[{id:'text',text:'Thai ทดสอบ',runs:richRuns,x:30,y:40}],
+      imageElements:[{id:'pasted',src:'data:image/png;base64,c3ludGhldGlj',x:10,y:10,width:20,height:20}],
+      ...(i===0?{pdfOriginal:{id:'qa-original',name:'original.pdf',dataUrl:'data:application/pdf;base64,'+originalPdf.toString('base64')}}:{})};
+     fs.writeSync(stream,(i?',':'')+JSON.stringify(data));
+    }
+    fs.writeSync(stream,']}]}');
+   } finally { fs.closeSync(stream); }
+   assert.ok(fs.statSync(largeFile).size>256*1048576);
+   const openBackup=async()=>{
+    await page.locator('button.bn-gn-icon-btn').filter({has:page.locator('svg.lucide-settings')}).click();
+    await page.getByRole('button',{name:'Backup & Cloud',exact:true}).click();
+   };
+   const restore=async (source,rollback)=>{
+    await openBackup();
+    await app.evaluate(({dialog},file)=>{dialog.showSaveDialog=async()=>({filePath:file});},rollback);
+    await page.locator('.bn-settings-window input[accept=".json,.bnote"]').setInputFiles(source);
+    await page.getByRole('alertdialog').waitFor({timeout:120000});
+    await page.getByRole('button',{name:'Save current library and restore',exact:true}).click();
+    await page.locator('.bn-backup-recovery-overlay').waitFor({state:'hidden',timeout:180000});
+    assert.ok(fs.existsSync(rollback));
+   };
+   await page.evaluate(()=>{window.qaLibraryAlerts=[];window.alert=message=>window.qaLibraryAlerts.push(message);});
+   const before=path.join(dir,'docs','QA Before Large Restore.json');
+   await restore(largeFile,before);
+   assert.match(await page.evaluate(()=>window.qaLibraryAlerts.at(-1)),/Library restored/);
+   const savedLarge=path.join(dir,'docs','QA Large Export.json');
+   await openBackup();
+   await app.evaluate(({dialog},file)=>{dialog.showSaveDialog=async()=>({filePath:file});},savedLarge);
+   await page.getByRole('button',{name:'Download Backup File',exact:true}).click();
+   await page.getByText('Backup saved and verified as QA Large Export.json.',{exact:true}).waitFor({timeout:180000});
+   assert.ok(fs.statSync(savedLarge).size>256*1048576);
+   const {readLibraryBackup}=await import('../electron/libraryBackupFormat.js');
+   const observed={pages:0};
+   const summary=await readLibraryBackup(fs.createReadStream(savedLarge),{stage:async records=>{
+    for(const record of records) if(record.kind==='page'){
+     const value=record.value;observed.pages++;
+     assert.equal(value.pdfOriginalDigest,originalDigest);
+     assert.equal(value.pdfPageNumber,value.pageIndex+1);
+     assert.deepEqual(value.textElements[0].runs,richRuns);
+     assert.deepEqual(value.strokes[0].points,[{x:1,y:2},{x:3,y:4}]);
+     assert.equal(value.imageElements[0].id,'pasted');
+     if(value.pageIndex===0)assert.deepEqual(Buffer.from(value.pdfOriginal.dataUrl.split(',')[1],'base64'),originalPdf);
+     if(value.pageIndex===5)assert.equal(value.isFavorite,true);
+    }else if(record.kind==='folder'&&record.value.id==='qa-trash')assert.equal(record.value.isDeleted,true);
+   }});
+   assert.equal(observed.pages,91);assert.equal(summary.notebooksCount,1);assert.equal(summary.foldersCount,2);
+   await page.locator('.bn-settings-window .bn-modal-close-btn').click();
+   await restore(before,path.join(dir,'docs','QA Rollback From Large.json'));
+   assert.match(await page.evaluate(()=>window.qaLibraryAlerts.at(-1)),/Library restored/);
+   await page.locator('.bn-gn-notebook-card').filter({hasText:'Packed QA'}).first().waitFor();
+   console.log('PASS Windows save dialog workflow verifies >256 MiB export and restores 91 pages from one JSON, then rolls back from the verified safety copy');
+  }
   const rejected=await page.evaluate(()=>electronAPI.scanBackupFolder('relative'));assert.equal(rejected.reason,'invalid-request');
   const denied=await page.evaluate(()=>electronAPI.openExternal('file:///C:/Windows'));assert.equal(denied.success,false);
   assert.equal((await page.evaluate(()=>electronAPI.openGoogleSignIn())).reason,'coming-soon');

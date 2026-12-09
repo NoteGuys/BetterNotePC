@@ -1,6 +1,6 @@
 import {runHeavyJob} from './foregroundJobs.js';
 // File System Service for Local Disk & Synced Cloud Drive (Google Drive/OneDrive folder)
-import {prepareFullBackupBlob} from './fullBackupService.js';
+import {saveLibraryBackup} from './fullBackupService.js';
 import { restoreBackup } from './backupRecoveryService.js';
 import { importPortableBnote, validateBnoteBlob, saveNativeBnote } from './bnoteService.js';
 
@@ -58,12 +58,7 @@ export const saveFileToDisk=(blob,name,types)=>/\.bnote$/i.test(name)
 /**
  * Export full BetterNote database to a local backup file
  */
-export const exportFullBackup = async () => {
-  const blob = await prepareFullBackupBlob();
-  const filename = `BetterNote_Backup_${new Date().toISOString().slice(0, 10)}.json`;
-
-  return await saveFileToDisk(blob, filename);
-};
+export const exportFullBackup = options => runHeavyJob(() => saveLibraryBackup(options));
 
 /**
  * Restore full BetterNote database from a parsed backup data object
@@ -72,6 +67,8 @@ export const restoreFullBackup = data => restoreBackup(() => ({ data }));
 
 /** Import/validate the selected JSON in a bundled local worker. */
 export const importFullBackup = file => restoreBackup(() => ({ file }));
+
+export const replaceLibraryFromBackup = (file, confirm) => restoreBackup(() => ({ file, replace:true, confirm }));
 
 /**
  * Import a single .bnote file and save its notebook and pages to IndexedDB

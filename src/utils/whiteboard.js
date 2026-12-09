@@ -1,3 +1,5 @@
+import { layoutTextBox } from './richText.js';
+
 // Whiteboards keep the existing page, stroke, text and image records.
 export const isWhiteboardPage = (page, templateId) => (page?.templateId || templateId) === 'whiteboard';
 
@@ -22,16 +24,10 @@ export const getElementBounds = (element, kind, context = null) => {
     return { x: element.x, y: element.y, width: element.width, height: element.height };
   }
   if (!element.text?.trim()) return null;
-  const fontSize = element.fontSize || 20;
-  const lines = element.text.split('\n');
-  let width = 0;
-  if (context) {
-    context.save();
-    context.font = `${element.bold ? 'bold' : '500'} ${fontSize}px ${element.fontFamily || 'Inter, sans-serif'}`;
-  }
-  for (const line of lines) width = Math.max(width, context ? context.measureText(line).width : Array.from(line).length * fontSize);
-  if (context) context.restore();
-  return { x: element.x, y: element.y, width: Math.max(140, width + 8), height: lines.length * fontSize * 1.35 + 8 };
+  context?.save();
+  const { width, height } = layoutTextBox(element, context);
+  context?.restore();
+  return { x: element.x, y: element.y, width: Math.max(140, width + 8), height: height + 8 };
 };
 
 export const getWhiteboardContentBounds = (page, context = null, forExport = false) => {

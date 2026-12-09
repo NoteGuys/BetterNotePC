@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useCallback, useSyncExternalStore, useRef } from 'react';
 import { flushSync } from 'react-dom';
-import { applyLanguageToDom } from './services/languageCatalog.js';
+import { applyLanguageToDom, languageLocale } from './services/languageCatalog.js';
 import { Navbar } from './components/Common/Navbar';
 import { DocumentTabBar } from './components/Common/DocumentTabBar';
 import BackupStatusModal from './components/Library/BackupStatusModal';
@@ -21,7 +21,7 @@ import {
   getSetting,
   savePage
 } from './services/db';
-import { exportFullBackup, importFullBackup, importBnoteFile } from './services/fileSystemService';
+import { exportFullBackup, replaceLibraryFromBackup, importBnoteFile } from './services/fileSystemService';
 import { flushLocalSaves, getLocalSaveSnapshot } from './services/localSaveService';
 import { autoBackupService } from './services/autoBackupService';
 import {useDailyUpdateNotice} from './services/useDailyUpdateNotice.js';
@@ -47,6 +47,11 @@ export function App() {
   const [pageNavigationRequest, setPageNavigationRequest] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isClosingAfterSave, setIsClosingAfterSave] = useState(false);
+  const [backupExport, setBackupExport] = useState(null);
+  const [backupExportNotice, setBackupExportNotice] = useState('');
+  const backupExportActive = useRef(null);
+  const confirmLibraryRestore = useRef(null);
+  const [libraryGeneration, setLibraryGeneration] = useState(0);
   const [libraryExports, setLibraryExports] = useState({});
   const libraryExportBusy = useRef(false);
   const libraryExportTimers = useRef(new Map());
@@ -221,6 +226,12 @@ export function App() {
 
   useEffect(() => subscribeBackupRestored(async result => {
     await loadData({ recovery: true });
+    if (result.replacedLibrary) {
+      setOpenTabs([]); setNotebookPageMap({}); setCurrentFolderId(null);
+      setActiveNotebookId(null); setPageNavigationRequest(null);
+      setLibraryGeneration(value => value + 1);
+      return;
+    }
     const restored = new Map(result.notebooks.map(note => [note.id, note]));
     const clamp = (index, note) => Math.max(0, Math.min(Number(index) || 0, note.pageCount - 1));
     setOpenTabs(tabs => tabs.map(tab => restored.has(tab.id)
@@ -476,14 +487,14 @@ export function App() {
   };
 
   // Import PDF Success handler (supports single notebook or array from batch import)
-  const handleImportPdfSuccess = (newPdfNotebookOrArray) => {
+  const handleImportPdfSuccess = (newPdfNotebookOrArray, { open = true } = {}) => {
     if (Array.isArray(newPdfNotebookOrArray)) {
       if (newPdfNotebookOrArray.length === 0) return;
       setNotebooks(prev => [...newPdfNotebookOrArray, ...prev]);
-      handleOpenNotebook(newPdfNotebookOrArray[0].id, 0);
+      if (open) handleOpenNotebook(newPdfNotebookOrArray[0].id, 0);
     } else if (newPdfNotebookOrArray) {
       setNotebooks(prev => [newPdfNotebookOrArray, ...prev]);
-      handleOpenNotebook(newPdfNotebookOrArray.id, 0);
+      if (open) handleOpenNotebook(newPdfNotebookOrArray.id, 0);
     }
   };
 
@@ -496,18 +507,36 @@ export function App() {
 
   // Export full backup
   const handleExportBackup = async () => {
+    if (backupExportActive.current) return;
+    const controller = new AbortController();
+    backupExportActive.current = controller;
+    setBackupExportNotice('');
+    setBackupExport({stage:'saving-library'});
     try {
-      await exportFullBackup();
+      const saved = await exportFullBackup({signal:controller.signal,progress:setBackupExport});
+      if (saved) setBackupExportNotice(t('libraryBackupSaved','',{name:saved.name}));
     } catch (err) {
-      console.error(err);
-      alert('เกิดข้อผิดพลาดในการสำรองข้อมูล: ' + err.message);
-    }
+      if (err.code !== 'backup-recovery-cancelled') setBackupExportNotice(t(backupReadErrorKey(err.code || 'library-backup-save-failed')));
+    } finally { backupExportActive.current = null; setBackupExport(null); }
   };
+
+  const askToReplaceLibrary = (_summary, signal) => new Promise(resolve => {
+    if (signal.aborted) { resolve(false); return; }
+    const cancel = () => answer(false);
+    const answer = result => {
+      signal.removeEventListener('abort',cancel);
+      confirmLibraryRestore.current = null;
+      resolve(result);
+    };
+    confirmLibraryRestore.current = answer;
+    signal.addEventListener('abort',cancel,{once:true});
+  });
 
   // Import backup or .bnote file
   const handleImportBackup = async (file) => {
+    const isNotebook = /\.bnote$/i.test(file.name);
     try {
-      if (file.name.endsWith('.bnote')) {
+      if (isNotebook) {
         const importedNb = await importBnoteFile(file, currentFolderId);
         await loadData();
         handleOpenNotebook(importedNb.id, 0);
@@ -516,11 +545,11 @@ export function App() {
         return;
       }
 
-      const result = await importFullBackup(file);
-      alert(result.refreshFailed ? t('backupRecoveryRefreshFailed') : t('backupReadRestored', '', { count: result.notebooksCount }));
+      const result = await replaceLibraryFromBackup(file, askToReplaceLibrary);
+      alert(result.refreshFailed ? t('backupRecoveryRefreshFailed') : t('libraryBackupRestored', '', { count: result.notebooksCount }));
     } catch (err) {
-      console.error(err);
-      alert(file.name.endsWith('.bnote') ? 'เกิดข้อผิดพลาดในการกู้คืน: ' + err.message : t(backupReadErrorKey(err.code || 'backup-recovery-write-failed')));
+      if (err.code === 'backup-recovery-cancelled') return;
+      alert(isNotebook ? 'เกิดข้อผิดพลาดในการกู้คืน: ' + err.message : t(backupReadErrorKey(err.code || 'backup-recovery-write-failed')));
     }
   };
 
@@ -595,7 +624,8 @@ export function App() {
           />
         ) : (
           /* Full-Screen Library View */
-          <LibraryView 
+          <LibraryView
+            key={libraryGeneration}
             folders={folders}
             notebooks={notebooks}
             currentFolderId={currentFolderId}
@@ -623,6 +653,9 @@ export function App() {
             onSelectTheme={handleSelectTheme}
             onTriggerAutoSync={(opts) => autoBackupService.runAutoBackup(opts)}
             onExportBackup={handleExportBackup}
+            backupExport={backupExport}
+            backupExportNotice={backupExportNotice}
+            onCancelBackupExport={() => backupExportActive.current?.abort()}
             onImportBackup={handleImportBackup}
             onOpenUpdateModal={(data) => {
               setUpdateModalData(data);
@@ -651,11 +684,31 @@ export function App() {
         updateData={updateModalData}
       />
       </div>
-      {recovery.active && (
+      {recovery.phase === 'confirming' && (
+        <div className="bn-backup-recovery-overlay" role="alertdialog" aria-modal="true" aria-labelledby="bn-library-restore-title"
+          onKeyDown={event => { if (event.key === 'Escape') backupRecovery.cancel(); }}>
+          <div>
+            <p id="bn-library-restore-title">{t('libraryBackupConfirmTitle')}</p>
+            <p>{t('libraryBackupSummary','',{
+              date:recovery.progress.exportDate ? new Date(recovery.progress.exportDate).toLocaleString(languageLocale(language)) : t('libraryBackupUnknownDate'),
+              notebooks:recovery.progress.notebooksCount,folders:recovery.progress.foldersCount,pages:recovery.progress.pagesCount
+            })}</p>
+            <small>{t('libraryBackupConfirmDescription')}</small>
+            <div className="bn-library-restore-actions">
+              <button type="button" className="bn-backup-hub-button" autoFocus onClick={()=>backupRecovery.cancel()}>{t('cancel')}</button>
+              <button type="button" className="bn-btn-primary" onClick={()=>confirmLibraryRestore.current?.(true)}>{t('libraryBackupConfirmAction')}</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {recovery.active && recovery.phase !== 'confirming' && (
         <div className="bn-backup-recovery-overlay" role="status" aria-live="polite">
           <div><p>{t(({ waiting: 'backupRecoveryWaiting', checking: 'backupRecoveryChecking',
-            writing: 'backupRecoveryWriting', refreshing: 'backupRecoveryRefreshing', unconfirmed: 'backupRecoveryUnconfirmed' })[recovery.phase])}</p>
-            {recovery.progress && <div data-recovery-progress style={{marginBottom:12}}>
+            protecting: 'libraryBackupProtecting', writing: 'backupRecoveryWriting', refreshing: 'backupRecoveryRefreshing', unconfirmed: 'backupRecoveryUnconfirmed' })[recovery.phase])}</p>
+            {recovery.phase === 'protecting' && recovery.progress && <p>{t(recovery.progress.stage === 'verifying-library' ? 'libraryBackupVerifying' : 'libraryBackupSaving','',{
+              size:((recovery.progress.bytesDone || 0)/1048576).toFixed(1)
+            })}</p>}
+            {recovery.progress && recovery.phase === 'checking' && <div data-recovery-progress style={{marginBottom:12}}>
               <p>{t(recovery.progress.stage==='opening'?'backupRestoreOpening':recovery.progress.stage==='reading'?'backupRestoreReading':recovery.progress.stage==='planning'?'backupRestorePlanning':recovery.progress.totalNotebooks?'backupRestoreChecking':'backupRestoreValidating', '', {
                 current: recovery.progress.notebooksDone || 0, total: recovery.progress.totalNotebooks || 0,
                 done: ((recovery.progress.bytesDone || 0)/1048576).toFixed(1), size: ((recovery.progress.totalBytes || 0)/1048576).toFixed(1)
@@ -664,7 +717,7 @@ export function App() {
               {recovery.progress.totalNotebooks > 0 && <progress style={{width:'100%'}} max={recovery.progress.totalNotebooks} value={recovery.progress.notebooksDone || 0}/>}
             </div>}
             {recovery.phase !== 'unconfirmed' && <small>{t('backupRecoveryKeepOpen')}</small>}
-            {['waiting','checking'].includes(recovery.phase) && <button type="button" className="bn-backup-hub-button" data-cancel-recovery style={{display:'block',marginTop:16}} onClick={()=>backupRecovery.cancel()}>{t('cancel')}</button>}
+            {['waiting','checking','protecting'].includes(recovery.phase) && <button type="button" className="bn-backup-hub-button" data-cancel-recovery style={{display:'block',marginTop:16}} onClick={()=>backupRecovery.cancel()}>{t('cancel')}</button>}
           </div>
         </div>
       )}

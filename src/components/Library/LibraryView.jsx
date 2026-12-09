@@ -78,7 +78,10 @@ export const LibraryView = ({
   onSelectTheme,
   onTriggerAutoSync,
   onExportBackup,
-  onImportBackup
+  onImportBackup,
+  backupExport,
+  backupExportNotice,
+  onCancelBackupExport
 }) => {
   const { t, language } = useLanguage();
   const [activeView, setActiveView] = useState('documents'); // 'documents', 'favorites', 'shared', 'marketplace', 'trash'
@@ -1679,6 +1682,9 @@ export const LibraryView = ({
         onSelectTheme={onSelectTheme}
         onTriggerAutoSync={onTriggerAutoSync}
         onExportBackup={onExportBackup}
+        backupExport={backupExport}
+        backupExportNotice={backupExportNotice}
+        onCancelBackupExport={onCancelBackupExport}
         onImportBackup={onImportBackup}
         onOpenDriveModal={() => openBackupHub('drive')}
         onOpenBackupStatus={() => openBackupHub('local')}

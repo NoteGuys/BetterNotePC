@@ -9,9 +9,14 @@ const entry=String.raw`
 import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';
 import {NoteEditor} from './src/components/Editor/NoteEditor.jsx';
 import {PenShortcutSettings} from './src/components/Library/PenShortcutSettings.jsx';
+import {exportPortableNotebookBlob} from './src/services/editorPagesService.js';
+import {decodeBnote} from './electron/bnoteFormat.js';
+import {renderExportPageSvg, renderExportPageImage} from './src/utils/exportDocument.js';
+import {renderNotebookThumbnail} from './src/utils/notebookThumbnail.js';
+import {renderBackupPageImage, backupPageDimensions} from './src/utils/backupPageImage.js';
 import * as db from './src/services/db.js';import {flushLocalSaves} from './src/services/localSaveService.js';
 import {setAppLanguage} from './src/services/i18n.js';setAppLanguage('en');
-window.qa={db,flushLocalSaves,boards:new Map(),frames:new Map(),frameId:0,holdFrames:false,boardRenders:0,zoomCalls:0,changes:[],alerts:[]};
+window.qa={db,flushLocalSaves,exportPortableNotebookBlob,decodeBnote,renderExportPageSvg,renderExportPageImage,renderNotebookThumbnail,renderBackupPageImage,backupPageDimensions,boards:new Map(),frames:new Map(),frameId:0,holdFrames:false,boardRenders:0,zoomCalls:0,changes:[],alerts:[]};
 qa.flushSync=flushSync;
 window.alert=s=>qa.alerts.push(s);window.confirm=()=>true;
 const raf=window.requestAnimationFrame.bind(window),cancel=window.cancelAnimationFrame.bind(window);
@@ -23,11 +28,11 @@ qa.mountPenSettings=(reset=true)=>{
  qa.unmount();if(reset)localStorage.removeItem('betternote_user_preferences');
  renderer=createRoot(document.getElementById('root'));renderer.render(React.createElement(PenShortcutSettings));
 };
-qa.mount=async({whiteboard=false,vertical=false,zoom=1,count=5,mixedSizes=false,initialPage=0,penShortcuts}={})=>{
+qa.mount=async({whiteboard=false,vertical=false,zoom=1,count=5,mixedSizes=false,initialPage=0,penShortcuts,lastPageSettings}={})=>{
  qa.unmount();window.__bn_pen_active=false;window.__bn_drag_active=false;window.__bn_pen_last_time=0;
  localStorage.setItem('betternote_user_preferences',JSON.stringify({activeTool:'pen',scribbleToErase:false,zoom,scrollDirection:vertical?'vertical':'horizontal',penShortcuts}));
  const id='navigation-'+crypto.randomUUID(),nb=await db.saveNotebook({id,name:'Synthetic navigation',pageCount:count,templateId:'blank'});
- for(let i=0;i<count;i++)await db.savePage({id:id+'-p'+i,notebookId:id,pageIndex:i,templateId:whiteboard?'whiteboard':'blank',sizeId:whiteboard?'whiteboard':undefined,pageWidth:800,pageHeight:mixedSizes&&i%2?650:1100,strokes:[],imageElements:[],textElements:[]});
+ for(let i=0;i<count;i++)await db.savePage({id:id+'-p'+i,notebookId:id,pageIndex:i,templateId:whiteboard?'whiteboard':'blank',sizeId:whiteboard?'whiteboard':undefined,pageWidth:800,pageHeight:mixedSizes&&i%2?650:1100,strokes:[],imageElements:[],textElements:[],...(i===count-1?lastPageSettings:{})});
  qa.id=id;qa.changes=[];renderer=createRoot(document.getElementById('root'));
  function TabHost(){
   const [remembered,setRemembered]=React.useState(initialPage),[request,setRequest]=React.useState(null);
@@ -451,20 +456,329 @@ const plugins=[{name:'actual-navigation-components',setup(build){
   await page.waitForTimeout(1100);assert.ok(Math.abs((await state()).top-stopped.top)<2);assert.equal((await state()).index,stopped.index);
   await page.evaluate(()=>qa.touch('touchcancel',[],[[92,600,600]],'stage'));
  });
- await check('End pull copies the last page content once and Undo/Redo works',async()=>{
-  await mount({vertical:true,count:2,initialPage:1});
+ const typeOnLastPage=async text=>{
+  await page.evaluate(()=>qa.toolbar.setActiveTool('text'));
+  await page.waitForFunction(()=>[...qa.boards.values()].at(-1)?.activeTool==='text');
+  const sheet=page.locator('.bn-vertical-page-wrapper').last();
+  const target=await sheet.count()?sheet:page.locator('.bn-horizontal-page-container, .bn-whiteboard-page');
+  const canvas=target.locator('.bn-layer-active');
+  await canvas.scrollIntoViewIfNeeded();
+  await canvas.dispatchEvent('pointerdown',await canvas.evaluate(el=>{
+   const r=el.getBoundingClientRect(),stage=el.closest('.bn-editor-canvas-stage').getBoundingClientRect();
+   return {pointerType:'pen',pointerId:81,button:0,buttons:1,pressure:.6,
+    clientX:Math.max(r.left,stage.left)+32,clientY:Math.max(r.top,stage.top)+32};
+  }));
+  await target.locator('.bn-text-input').fill(text);
+ };
+ await check('Rich text applies six styles to selected Thai and English text and keeps caret styles for new input',async()=>{
+  await mount({count:2,initialPage:1,zoom:.65});
+  await typeOnLastPage('Start คำไทย End');
+  const input=page.locator('.bn-text-input');
+  await input.evaluate(el=>{
+   const node=el.firstElementChild.firstChild;
+   getSelection().setBaseAndExtent(node,6,node,11);
+   document.dispatchEvent(new Event('selectionchange'));
+  });
+  const selection=await page.evaluate(()=>getSelection().toString());
+  assert.equal(selection,'คำไทย');
+  const toolbar=page.getByRole('toolbar',{name:'Text formatting'});
+  const button=name=>toolbar.getByRole('button',{name,exact:true});
+  for(const name of ['Bold','Italic','Underline'])await button(name).click();
+  await button('Text color').click();await button('#dc2626').click();
+  await button('Font').click();await button('Tahoma').click();
+  await button('Font size').click();
+  await toolbar.getByRole('spinbutton',{name:'Font size'}).fill('32');
+  await button('Apply').click();
+  const read=()=>page.evaluate(async()=>{await qa.flushLocalSaves();return (await qa.db.getPage(qa.id+'-p1')).textElements[0];});
+  const selected=await read();
+  assert.equal(selected.text,'Start คำไทย End');
+  assert.deepEqual(selected.runs.find(run=>run.style.bold),{text:selection,style:{bold:true,italic:true,underline:true,color:'#dc2626',fontFamily:'Tahoma',fontSize:32}});
+  assert.equal(selected.runs[0].text,'Start ');
+  await page.keyboard.press('Control+z');
+  assert.equal((await read()).runs.find(run=>run.style.bold).style.fontSize,undefined);
+  await page.keyboard.press('Control+y');
+  assert.deepEqual(await read(),selected);
+  await input.evaluate(el=>{getSelection().collapse(el.lastElementChild,el.lastElementChild.childNodes.length);document.dispatchEvent(new Event('selectionchange'));});
+  await page.keyboard.press('Enter');
+  await button('Italic').click();
+  await page.keyboard.insertText('Next line');
+  assert.match(await input.innerText(),/Next line/);
+  await input.evaluate(el=>el.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:new DataTransfer()})));
+  const final=await read();
+  assert.equal(final.text,'Start คำไทย End\nNext line');
+  assert.equal(final.runs.at(-1).style.italic,true);
+  assert.deepEqual(final.runs.find(run=>run.style.bold),selected.runs.find(run=>run.style.bold));
+  await input.evaluate(el=>{
+   const clipboardData=new DataTransfer();
+   clipboardData.setData('text/html','<strong>Plain</strong><img src="https://example.invalid/image">');
+   clipboardData.setData('text/plain','Plain\nPaste');
+   el.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData}));
+  });
+  assert.match((await read()).text,/Next linePlain\nPaste$/);
+  await page.keyboard.press('Control+z');
+  assert.deepEqual(await read(),final);
+  await page.keyboard.press('Escape');
+  assert.equal(await toolbar.count(),0);
+  await page.locator('.bn-text-open').click();
+  await toolbar.waitFor();
+  assert.match(await input.innerText(),/Next line/);
+  const result=await page.evaluate(async()=>{
+   const source=await qa.db.getPage(qa.id+'-p1');
+   const portable=qa.decodeBnote(new Uint8Array(await (await qa.exportPortableNotebookBlob(qa.id)).arrayBuffer()));
+   const {svg}=await qa.renderExportPageSvg(source);
+   const [png,jpeg,preview,backup]=await Promise.all([
+    qa.renderExportPageImage(source,'blank',()=>({pdfW:200}),{format:'png',dpi:150}),
+    qa.renderExportPageImage(source,'blank',()=>({pdfW:200}),{format:'jpeg',dpi:150}),
+    qa.renderNotebookThumbnail(source),qa.renderBackupPageImage(source,'blank',qa.backupPageDimensions)
+   ]);
+   return {text:portable.pages[1].textElements[0],svg,images:[png.blob.size,jpeg.blob.size,preview.bytes.byteLength,backup.blob.size]};
+  });
+  assert.deepEqual(result.text,final);
+  assert.match(result.svg,/font-size="32" font-weight="700" font-style="italic" text-decoration="underline" fill="#dc2626"[^>]*>คำไทย/);
+  assert.ok(result.images.every(bytes=>bytes>500));
+ });
+ await check('Rich text color wheel stages mixed colors and applies once to the selected Thai and English text',async()=>{
+  await mount({count:2,initialPage:1,zoom:.65});
+  await typeOnLastPage('Left คำไทย Right');
+  const input=page.locator('.bn-text-input');
+  const toolbar=page.getByRole('toolbar',{name:'Text formatting'});
+  const menu=toolbar.getByRole('button',{name:'Text color',exact:true});
+  const wheel=toolbar.getByLabel('Choose a color from the color wheel');
+  const hex=toolbar.getByRole('textbox',{name:'Hex color'});
+  const apply=toolbar.getByRole('button',{name:'Apply',exact:true});
+  const select=async(from,to)=>input.evaluate((el,[from,to])=>{
+   const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
+   let offset=0,start,end;
+   for(let node=walker.nextNode();node;node=walker.nextNode()){
+    const limit=offset+node.length;
+    if(!start && from<=limit)start=[node,from-offset];
+    if(to<=limit){end=[node,to-offset];break;}
+    offset=limit;
+   }
+   getSelection().setBaseAndExtent(...start,...end);
+   document.dispatchEvent(new Event('selectionchange'));
+  },[from,to]);
+  const read=()=>page.evaluate(async()=>{await qa.flushLocalSaves();return (await qa.db.getPage(qa.id+'-p1')).textElements[0];});
+  await select(5,10);
+  await menu.click();
+  await toolbar.getByRole('button',{name:'#dc2626',exact:true}).click();
+  const mixed=await read();
+  const before=await state();
+  await select(0,10);
+  await menu.click();
+  assert.equal(await hex.inputValue(),'');
+  assert.match(await wheel.inputValue(),/^#[0-9a-f]{6}$/);
+  await wheel.fill('#2041d0');
+  assert.equal(await hex.inputValue(),'#2041d0');
+  await wheel.fill('#167f93');
+  assert.equal(await hex.inputValue(),'#167f93');
+  assert.deepEqual(await read(),mixed);
+  await wheel.press('Escape');
+  await wheel.waitFor({state:'detached'});
+  assert.deepEqual(await read(),mixed);
+  await menu.click();
+  assert.equal(await hex.inputValue(),'');
+  await wheel.fill('#167f93');
+  await apply.click();
+  const saved=await read();
+  assert.deepEqual(saved.runs,[{text:'Left คำไทย',style:{color:'#167f93'}},{text:' Right',style:{}}]);
+  await page.keyboard.press('Control+z');
+  assert.deepEqual(await read(),mixed);
+  await page.keyboard.press('Control+y');
+  assert.deepEqual(await read(),saved);
+  assert.deepEqual([(await state()).left,(await state()).top],[before.left,before.top]);
+  assert.equal(await page.evaluate(async()=>(await qa.db.getPage(qa.id+'-p0')).textElements.length),0);
+  assert.match(await page.evaluate(async()=> (await qa.renderExportPageSvg(await qa.db.getPage(qa.id+'-p1'))).svg),/fill="#167f93"[^>]*>Left คำไทย/);
+  await page.keyboard.press('Escape');
+  await page.locator('.bn-text-open').click();
+  assert.deepEqual(await read(),saved);
+ });
+ await check('Rich text color wheel works at an empty caret, validates hex and discards drafts on outside tap',async()=>{
+  await mount({count:1,zoom:.65});
+  await typeOnLastPage('');
+  const input=page.locator('.bn-text-input');
+  const toolbar=page.getByRole('toolbar',{name:'Text formatting'});
+  const menu=toolbar.getByRole('button',{name:'Text color',exact:true});
+  const wheel=toolbar.getByLabel('Choose a color from the color wheel');
+  const hex=toolbar.getByRole('textbox',{name:'Hex color'});
+  await menu.click();
+  await hex.fill('#NOTHEX');
+  await hex.press('Enter');
+  assert.equal(await hex.evaluate(el=>el.validity.patternMismatch),true);
+  await hex.fill('#31A7BD');
+  assert.equal(await wheel.inputValue(),'#31a7bd');
+  await wheel.fill('#2384a9');
+  await hex.press('Enter');
+  await input.press('A');
+  const read=()=>page.evaluate(async()=>{await qa.flushLocalSaves();return (await qa.db.getPage(qa.id+'-p0')).textElements[0];});
+  assert.deepEqual((await read()).runs,[{text:'A',style:{color:'#2384a9'}}]);
+  await menu.click();
+  assert.equal(await wheel.inputValue(),'#2384a9');
+  await wheel.fill('#abcdef');
+  await page.evaluate(()=>qa.target('stage').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerType:'mouse'})));
+  await toolbar.waitFor({state:'detached'});
+  assert.deepEqual((await read()).runs,[{text:'A',style:{color:'#2384a9'}}]);
+ });
+ const pdfPageImage='data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
+ for(const [pointerType, options] of [['mouse',{}], ['pen',{whiteboard:true}], ['touch',{lastPageSettings:{pdfPageImage}}]]) {
+  await check(`Rich text ${pointerType} selection preserves the page position and toolbar selection`,async()=>{
+   await mount({...options,count:1,zoom:1.2});
+   await typeOnLastPage('Format only this text');
+   const input=page.locator('.bn-text-input'), toolbar=page.getByRole('toolbar',{name:'Text formatting'});
+   const points=await input.evaluate(el=>{
+    const node=el.firstElementChild.firstChild;
+    const range=document.createRange();range.setStart(node,7);range.setEnd(node,11);
+    const r=range.getBoundingClientRect();return {x:r.left+1,y:r.top+r.height/2,right:r.right-1};
+   });
+   const before=await state();
+   const cdp=await context.newCDPSession(page);
+   try {
+    const {x,y,right}=points;
+    if(pointerType==='touch'){
+     for(const [type,tx] of [['touchStart',x],['touchMove',right],['touchEnd',null]])
+      await cdp.send('Input.dispatchTouchEvent',{type,touchPoints:tx===null?[]:[{x:tx,y,radiusX:3,radiusY:3,force:.5}]});
+    }else if(pointerType==='pen'){
+     for(const [type,px,buttons] of [['mousePressed',x,1],['mouseMoved',right,1],['mouseReleased',right,0]])
+      await cdp.send('Input.dispatchMouseEvent',{type,pointerType:'pen',button:'left',buttons,x:px,y,clickCount:1,force:buttons?.5:0});
+    }else{
+     await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(right,y,{steps:5});await page.mouse.up();
+    }
+    await page.waitForFunction(()=>getSelection().toString()==='only',null,{timeout:4000});
+    const button=toolbar.getByRole('button',{name:'Bold',exact:true});
+    if(pointerType==='pen'){
+     const r=await button.boundingBox(), px=r.x+r.width/2, py=r.y+r.height/2;
+     for(const [type,buttons] of [['mousePressed',1],['mouseReleased',0]])
+      await cdp.send('Input.dispatchMouseEvent',{type,pointerType:'pen',button:'left',buttons,x:px,y:py,clickCount:1,force:buttons?.5:0});
+    }else await button.click();
+    const saved=await page.evaluate(async()=>{await qa.flushLocalSaves();return (await qa.db.getPage(qa.id+'-p0')).textElements[0];});
+    assert.equal(saved.runs.find(run=>run.style.bold).text,'only');
+    assert.equal(saved.fontSize,20);
+    await toolbar.getByRole('button',{name:'Text color',exact:true}).click();
+    const wheel=toolbar.getByLabel('Choose a color from the color wheel');
+    await wheel.evaluate((el,pointerType)=>{
+     window.qa.wheelClicks=0;
+     el.addEventListener('click',event=>{event.preventDefault();window.qa.wheelClicks++;});
+     if(pointerType==='pen'){
+      const r=el.getBoundingClientRect();
+      for(const type of ['pointerdown','pointercancel','pointerup'])el.dispatchEvent(new PointerEvent(type,{
+       bubbles:true,cancelable:true,pointerType:'pen',pointerId:42,button:0,clientX:r.x+r.width/2,clientY:r.y+r.height/2
+      }));
+     }
+    },pointerType);
+    assert.equal(await page.evaluate(()=>qa.wheelClicks),0);
+    const r=await wheel.boundingBox(),wheelX=r.x+r.width/2,wheelY=r.y+r.height/2;
+    if(pointerType==='pen'){
+     for(const [type,buttons] of [['mousePressed',1],['mouseReleased',0]])
+      await cdp.send('Input.dispatchMouseEvent',{type,pointerType:'pen',button:'left',buttons,x:wheelX,y:wheelY,clickCount:1,force:buttons?.5:0});
+    }else if(pointerType==='touch'){
+     await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+     await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:wheelX,y:wheelY}]});
+     await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    }else await wheel.click();
+    await page.waitForFunction(()=>qa.wheelClicks>0,null,{timeout:4000});
+    assert.equal(await page.evaluate(()=>qa.wheelClicks),1);
+    await wheel.fill('#4182ab');
+    await toolbar.getByRole('button',{name:'Apply',exact:true}).click();
+    const colored=await page.evaluate(async()=>{await qa.flushLocalSaves();return (await qa.db.getPage(qa.id+'-p0')).textElements[0];});
+    assert.deepEqual(colored.runs.find(run=>run.style.bold),{text:'only',style:{bold:true,color:'#4182ab'}});
+    const after=await state();assert.deepEqual([after.left,after.top,after.origin],[before.left,before.top,before.origin]);
+    await page.evaluate(()=>qa.target('stage').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerType:'mouse'})));
+    assert.equal(await toolbar.count(),0);
+   } finally { await cdp.detach(); }
+  });
+ }
+ await check('Rich text toolbar stays on-screen at the lower right while zoomed',async()=>{
+  await mount({count:1,zoom:1.25});
+  await page.evaluate(()=>qa.toolbar.setActiveTool('text'));
+  const canvas=page.locator('.bn-layer-active');
+  await canvas.dispatchEvent('pointerdown',await canvas.evaluate(el=>{
+   const sheet=el.getBoundingClientRect(),stage=qa.target('stage').getBoundingClientRect();
+   return {pointerType:'pen',pointerId:81,button:0,buttons:1,pressure:.6,
+    clientX:Math.min(innerWidth-20,sheet.right-20),clientY:Math.min(stage.bottom-30,sheet.bottom-30)};
+  }));
+  const toolbar=page.getByRole('toolbar',{name:'Text formatting'});
+  await toolbar.waitFor();
+  await page.waitForFunction(()=>document.querySelector('.bn-text-toolbar')?.dataset.placement==='top');
+  await toolbar.getByRole('button',{name:'Text color',exact:true}).click();
+  await toolbar.getByLabel('Choose a color from the color wheel').waitFor();
+  await page.waitForFunction(()=>{
+   const r=document.querySelector('.bn-text-toolbar').getBoundingClientRect();
+   return r.left>=7 && r.top>=7 && r.right<=innerWidth-7 && r.bottom<=innerHeight-7;
+  });
+ });
+ await check('Toolbar Add Page leaves typed text on its original page',async()=>{
+  await mount({count:2,initialPage:1});
+  await typeOnLastPage('Typed before Add Page');
+  await page.locator('.bn-toolbar-more > button').click();
+  await page.locator('[data-toolbar-command="add-page"]').click();
+  await page.locator('.bn-modal-footer .bn-btn-primary').click();
+  await page.waitForFunction(()=>qa.state().index===2);
+  const stored=await page.evaluate(()=>qa.db.getPagesByNotebookId(qa.id));
+  assert.equal(stored.length,3);
+  assert.equal(stored[1].textElements[0].text,'Typed before Add Page');
+  assert.deepEqual(stored[2].textElements,[]);
+  assert.equal(await page.locator('.bn-text-box').count(),0);
+ });
+ for(const vertical of [false,true]) for(const viaPull of [false,true]) {
+  await check(`Typing after adding a page stays on that page in ${vertical?'vertical':'horizontal'} mode via ${viaPull?'end pull':'Add Page'}`,async()=>{
+   await mount({vertical,count:2,initialPage:1,zoom:.65});
+   await page.waitForFunction(()=>qa.state().index===1);
+   if(viaPull){
+    await page.evaluate(vertical=>{
+     const stage=qa.target('stage');
+     if(vertical)stage.scrollTop=stage.scrollHeight;
+     else stage.scrollLeft=stage.scrollWidth;
+    },vertical);
+    await settle();
+    await page.evaluate(vertical=>{
+     const start=[[61,650,630]],finish=[[61,vertical?650:540,vertical?520:630]];
+     qa.touch('touchstart',start,start,'stage');
+     qa.touch('touchmove',finish,finish,'stage');
+     qa.touch('touchend',[],finish,'stage');
+    },vertical);
+   }else{
+    await page.locator('.bn-toolbar-more > button').click();
+    await page.locator('[data-toolbar-command="add-page"]').click();
+    await page.locator('.bn-modal-footer .bn-btn-primary').click();
+   }
+   await page.waitForFunction(()=>qa.state().index===2);
+   if(vertical) await page.waitForFunction(()=>{
+    const stage=qa.target('stage').getBoundingClientRect(),last=document.querySelector('#vertical-page-2 .bn-layer-active')?.getBoundingClientRect();
+    return last && last.top<stage.top+stage.height/2;
+   });
+   await typeOnLastPage('Typed only after adding page 3');
+   await page.evaluate(()=>qa.flushLocalSaves());
+   const stored=await page.evaluate(async()=>{
+    const pages=await qa.db.getPagesByNotebookId(qa.id);
+    return pages.map(p=>p.textElements.map(item=>item.text));
+   });
+   assert.deepEqual(stored,[[],[],['Typed only after adding page 3']]);
+   await page.evaluate(()=>qa.requestPage(1));
+   await page.waitForFunction(()=>qa.state().index===1);
+   const oldPage=page.locator(vertical?'[data-page-index="1"]':'.bn-horizontal-page-container');
+   await oldPage.locator('.bn-layer-active').waitFor();
+   assert.equal(await oldPage.locator('.bn-text-box').count(),0);
+  });
+ }
+ await check('End pull adds a blank page with the same paper settings and Undo/Redo works',async()=>{
+  const paper={templateId:'dotted',sizeId:'A3',orientation:'landscape',pageWidth:1100,pageHeight:800,paperColor:'#fdf6e3',paperPattern:'dotted'};
+  await mount({vertical:true,count:2,initialPage:1,lastPageSettings:{...paper,isFavorite:true}});
   const end=()=>page.evaluate(()=>{const stage=qa.target('stage');stage.scrollTop=stage.scrollHeight;});
+  await typeOnLastPage('Typed before pulling');
   await page.evaluate(async()=>{
    const board=qa.boards.get(qa.id+'-p1');
    await board.onStrokesChange([{id:'last-ink',tool:'pen',color:'#2563eb',width:2,points:[{x:20,y:20},{x:90,y:100}]}]);
-   await board.onTextElementsChange([{id:'last-text',text:'Copy this',x:50,y:70}]);
    await board.onImageElementsChange([{id:'last-image',src:'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=',x:10,y:10,width:16,height:16}]);
    await qa.flushLocalSaves();
   });
+  const original=await page.evaluate(()=>qa.db.getPage(qa.id+'-p1'));
+  assert.equal(original.textElements[0].text,'Typed before pulling');
+  assert.equal(original.strokes.length,1);
+  assert.equal(original.imageElements.length,1);
   await end();await settle();
   const pull=(type,y)=>page.evaluate(([type,y])=>qa.touch(type,type==='touchend'?[]:[[61,600,y]],[[61,600,y]],'stage'),[type,y]);
   await pull('touchstart',630);await pull('touchmove',530);
-  await page.locator('.bn-end-pull-hint').waitFor();
+  await page.locator('.bn-end-pull-hint').getByText('Release to add a blank page').waitFor();
   await pull('touchmove',620);await pull('touchend',620);await settle();
   assert.equal(await page.evaluate(async()=>(await qa.db.getPagesByNotebookId(qa.id)).length),2);
   await page.evaluate(()=>{
@@ -475,15 +789,19 @@ const plugins=[{name:'actual-navigation-components',setup(build){
   await page.waitForFunction(()=>qa.state().index===2&&qa.toolbar.canUndo);
   const stored=await page.evaluate(()=>qa.db.getPagesByNotebookId(qa.id));
   assert.equal(stored.length,3);assert.notEqual(stored[2].id,stored[1].id);
-  assert.deepEqual(stored[2].strokes,stored[1].strokes);
-  assert.deepEqual(stored[2].textElements,stored[1].textElements);
-  assert.deepEqual(stored[2].imageElements,stored[1].imageElements);
+  assert.deepEqual(stored[1],original);
+  for(const [key,value] of Object.entries(paper))assert.equal(stored[2][key],value,key);
+  assert.deepEqual([stored[2].strokes,stored[2].textElements,stored[2].imageElements],[[],[],[]]);
+  assert.equal(Boolean(stored[2].isFavorite),false);
   await page.evaluate(()=>qa.toolbar.onUndo());await settle();
   assert.equal(await page.evaluate(async()=>(await qa.db.getPagesByNotebookId(qa.id)).length),2);
   await page.evaluate(()=>qa.toolbar.onRedo());await settle();
-  assert.equal(await page.evaluate(async()=>(await qa.db.getPagesByNotebookId(qa.id)).length),3);
+  const redone=await page.evaluate(()=>qa.db.getPagesByNotebookId(qa.id));
+  assert.equal(redone.length,3);
+  assert.equal(redone[2].id,stored[2].id);
+  assert.deepEqual([redone[2].strokes,redone[2].textElements,redone[2].imageElements],[[],[],[]]);
  });
- await check('Pen hand mode duplicates only after releasing an intentional end pull',async()=>{
+ await check('Pen hand mode adds a page only after releasing an intentional end pull',async()=>{
   await mount({vertical:true,count:2,initialPage:1});
   await page.locator('.bn-tool-btn').filter({has:page.locator('svg.lucide-hand')}).click();
   const point=await page.evaluate(()=>{
@@ -575,7 +893,7 @@ const plugins=[{name:'actual-navigation-components',setup(build){
   assert.equal(await dialog.count(),0);
   assert.equal(await help.evaluate(el=>el===document.activeElement),true);
  });
- for(const vertical of [false,true])await check('Hand Pan mouse drag lifts and duplicates the final page in '+(vertical?'vertical':'horizontal')+' mode',async()=>{
+ for(const vertical of [false,true])await check('Hand Pan mouse drag moves the final page and adds a blank page in '+(vertical?'vertical':'horizontal')+' mode',async()=>{
   await mount({vertical,count:2,initialPage:1,zoom:.65});
   await page.locator('.bn-tool-btn').filter({has:page.locator('svg.lucide-hand')}).click();
   const stage=page.locator('.bn-editor-canvas-stage');
@@ -599,7 +917,7 @@ const plugins=[{name:'actual-navigation-components',setup(build){
   assert.equal(await count(),3);
   assert.equal(await sheet.evaluate(el=>el.style.translate),'');
  });
- await check('End pull in horizontal mode previews the final sheet and duplicates only on release',async()=>{
+ await check('End pull in horizontal mode previews the final sheet and leaves PDF content on the original page',async()=>{
   const pull=(type,x,y=600)=>page.evaluate(([type,x,y])=>qa.touch(type,type==='touchend'?[]:[[61,x,y]],[[61,x,y]],'stage'),[type,x,y]);
   const edge=()=>page.evaluate(()=>{const stage=qa.target('stage');stage.scrollLeft=stage.scrollWidth;});
   const count=()=>page.evaluate(async()=>(await qa.db.getPagesByNotebookId(qa.id)).length);
@@ -607,7 +925,8 @@ const plugins=[{name:'actual-navigation-components',setup(build){
   await mount({count:2,zoom:.65});
   await edge();await pull('touchstart',650);await pull('touchmove',540);await pull('touchend',540);
   assert.equal(await count(),2);
-  await mount({count:2,initialPage:1,zoom:.65});
+  const pdfPageImage='data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
+  await mount({count:2,initialPage:1,zoom:.65,lastPageSettings:{pageSize:'A5',pageOrientation:'landscape',pageWidth:1100,pageHeight:800,pdfPageImage,thumbnailUrl:pdfPageImage,pdfOriginalId:'qa-pdf',pdfPageNumber:1}});
   await edge();await pull('touchstart',650);await pull('touchmove',650,480);await pull('touchend',650,480);
   assert.equal(await count(),2);
   await edge();await pull('touchstart',650);await pull('touchmove',550);
@@ -619,6 +938,13 @@ const plugins=[{name:'actual-navigation-components',setup(build){
   await edge();await pull('touchstart',650);await pull('touchmove',550);await pull('touchend',550);
   await page.waitForFunction(()=>qa.state().index===2);
   assert.equal(await count(),3);
+  const stored=await page.evaluate(()=>qa.db.getPagesByNotebookId(qa.id));
+  assert.equal(stored[1].pdfPageImage,pdfPageImage);
+  for(const field of ['pdfPageImage','thumbnailUrl','pdfOriginalId','pdfPageNumber'])assert.equal(stored[2][field],undefined,field);
+  assert.equal(stored[2].sizeId,'A5');
+  assert.equal(stored[2].orientation,'landscape');
+  assert.equal(stored[2].pageWidth,1100);
+  assert.equal(stored[2].pageHeight,800);
   assert.equal(await sheet.evaluate(el=>el.style.translate),'');
  });
  await check('Pen shortcut settings learn typed right-click, warn on mouse-only events and identify eraser separately',async()=>{

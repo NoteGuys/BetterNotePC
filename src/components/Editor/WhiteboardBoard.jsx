@@ -11,7 +11,6 @@ const transformElement = (item, kind, view, zoom, toWorld = false) => {
   if (kind === 'strokes') return { ...item, width: item.width * scale, points: (item.points || []).map(p => ({ ...p, x: p.x * scale + dx, y: p.y * scale + dy })) };
   const result = { ...item, x: item.x * scale + dx, y: item.y * scale + dy };
   if (kind === 'imageElements') { result.width = item.width * scale; result.height = item.height * scale; }
-  else result.fontSize = (item.fontSize || 20) * scale;
   return result;
 };
 
@@ -94,7 +93,7 @@ export const WhiteboardBoard = ({ page, zoom = 1, onViewportChange, ...props }) 
     const node = viewportRef.current;
     const wheel = event => {
       event.preventDefault(); event.stopPropagation();
-      if (event.target.closest('textarea, input, .bn-modal-backdrop')) return;
+      if (event.target.closest('textarea, input, .bn-text-box, .bn-modal-backdrop')) return;
       if (contactsRef.current.size || touchGuardRef.current.size || window.__bn_pen_active || window.__bn_drag_active) return;
       touchTapRef.current.cancel();
       if (!wheelTimerRef.current) navigationResetRef.current = true;
@@ -129,7 +128,7 @@ export const WhiteboardBoard = ({ page, zoom = 1, onViewportChange, ...props }) 
         const previousIndex = viewportPage[kind].findIndex(previous => previous.id === item.id);
         if (previousIndex >= 0) {
           const previous = viewportPage[kind][previousIndex], original = visible[kind][previousIndex];
-          for (const field of ['x', 'y', 'width', 'height', 'fontSize']) if (item[field] === previous[field]) {
+          for (const field of ['x', 'y', 'width', 'height']) if (item[field] === previous[field]) {
             if (Object.hasOwn(original, field)) worldItem[field] = original[field];
             else delete worldItem[field];
           }
@@ -147,7 +146,7 @@ export const WhiteboardBoard = ({ page, zoom = 1, onViewportChange, ...props }) 
   };
 
   const beginPointer = event => {
-    if (event.target.closest('.bn-whiteboard-controls')) return;
+    if (event.target.closest('.bn-whiteboard-controls, .bn-text-box, .bn-text-toolbar')) return;
     if (event.pointerType === 'touch') { event.stopPropagation(); return; }
     // Keep the last visible origin fixed if ink starts before a queued pan frame.
     if (pendingViewRef.current) {
@@ -175,7 +174,7 @@ export const WhiteboardBoard = ({ page, zoom = 1, onViewportChange, ...props }) 
   };
   const touchLocked = () => !!(window.__bn_pen_active || window.__bn_drag_active || contactsRef.current.size);
   const beginTouch = event => {
-    if (event.target.closest('.bn-whiteboard-controls, input, textarea, button')) return;
+    if (event.target.closest('.bn-whiteboard-controls, .bn-text-box, .bn-text-toolbar, input, textarea, button')) return;
     event.preventDefault(); event.stopPropagation();
     const touches = touchGuardRef.current.update(event.touches, touchLocked());
     if (touchLocked() || touches.length !== event.touches.length) { touchTapRef.current.cancel(); return; }
@@ -188,6 +187,7 @@ export const WhiteboardBoard = ({ page, zoom = 1, onViewportChange, ...props }) 
     gestureRef.current = { touch: true, ...touchSnapshot(touches), view: { ...viewRef.current }, zoom: zoomRef.current, moved: false };
   };
   const moveTouch = event => {
+    if (!gestureRef.current?.touch && event.target.closest('.bn-text-box, .bn-text-toolbar')) return;
     event.preventDefault(); event.stopPropagation();
     const touches = touchGuardRef.current.update(event.touches, touchLocked()), gesture = gestureRef.current;
     if (touchLocked()) { touchTapRef.current.cancel(); gestureRef.current = null; return; }
@@ -205,6 +205,7 @@ export const WhiteboardBoard = ({ page, zoom = 1, onViewportChange, ...props }) 
       y: gesture.view.y + (gesture.y - r.top) / gesture.zoom - (next.y - r.top) / z }, z);
   };
   const endTouch = event => {
+    if (!gestureRef.current?.touch && event.target.closest('.bn-text-box, .bn-text-toolbar')) return;
     event.preventDefault(); event.stopPropagation();
     touchGuardRef.current.update(event.touches, touchLocked());
     touchTapRef.current.move(event.changedTouches);
@@ -214,6 +215,7 @@ export const WhiteboardBoard = ({ page, zoom = 1, onViewportChange, ...props }) 
     if (gestureRef.current?.touch && event.touches.length < gestureRef.current.count) gestureRef.current = null;
   };
   const cancelTouch = event => {
+    if (!gestureRef.current?.touch && event.target.closest('.bn-text-box, .bn-text-toolbar')) return;
     event.preventDefault(); event.stopPropagation();
     touchGuardRef.current.update(event.touches, true); touchTapRef.current.cancel(); gestureRef.current = null;
     cancelAnimationFrame(rafRef.current); rafRef.current = null; pendingViewRef.current = null; pendingZoomRef.current = null;
@@ -233,7 +235,7 @@ export const WhiteboardBoard = ({ page, zoom = 1, onViewportChange, ...props }) 
   return <div ref={viewportRef} className="bn-whiteboard-viewport" data-origin-x={view.x} data-origin-y={view.y}
     onPointerDownCapture={beginPointer} onPointerMoveCapture={movePointer} onPointerUpCapture={endPointer} onPointerCancelCapture={endPointer} onLostPointerCaptureCapture={endPointer}
     onTouchStartCapture={beginTouch} onTouchMoveCapture={moveTouch} onTouchEndCapture={endTouch} onTouchCancelCapture={cancelTouch}>
-    <CanvasBoard key={`${page.id}-${generation}`} {...props} page={viewportPage} zoom={1} activeWidth={props.activeWidth * zoom}
+    <CanvasBoard key={`${page.id}-${generation}`} {...props} page={viewportPage} zoom={1} textZoom={zoom} activeWidth={props.activeWidth * zoom}
       onBatchUpdatePage={update} onStrokesChange={(strokes, options) => update({ strokes }, options)} onTextElementsChange={textElements => update({ textElements })}
       onImageElementsChange={imageElements => update({ imageElements })} />
     <div className="bn-whiteboard-controls">

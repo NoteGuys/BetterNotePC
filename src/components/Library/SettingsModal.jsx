@@ -55,6 +55,9 @@ export const SettingsModal = ({
   onSelectTheme,
   onTriggerAutoSync,
   onExportBackup,
+  backupExport,
+  backupExportNotice,
+  onCancelBackupExport,
   onImportBackup,
   onOpenDriveModal,
   onOpenBackupStatus,
@@ -318,14 +321,15 @@ export const SettingsModal = ({
                     <Download size={22} />
                   </div>
                   <div className="bn-settings-card-text">
-                    <h4 className="bn-settings-card-h4">{t('exportJsonBackupTitle', 'ส่งออกไฟล์สำรองฉุกเฉิน (.json)')}</h4>
+                    <h4 className="bn-settings-card-h4">{t('libraryBackupTitle')}</h4>
                     <p className="bn-settings-card-hint">
-                      {t('exportJsonBackupDesc', 'ดาวน์โหลดข้อมูลสมุด โฟลเดอร์ และลายเส้นทั้งหมดเป็นไฟล์ .json เก็บไว้ในคอมพิวเตอร์ของคุณ')}
+                      {t('libraryBackupDescription')}
                     </p>
                     <div style={{ marginTop: '12px' }}>
                       <button
                         type="button"
                         className="bn-settings-btn-alt"
+                        disabled={!!backupExport}
                         onClick={() => {
                           if (onExportBackup) onExportBackup();
                         }}
@@ -333,7 +337,13 @@ export const SettingsModal = ({
                         <Download size={14} />
                         <span>{t('downloadBackupBtn', 'ดาวน์โหลดไฟล์สำรอง')}</span>
                       </button>
+                      {backupExport && <button type="button" className="bn-settings-btn-alt" onClick={onCancelBackupExport}>{t('cancel')}</button>}
                     </div>
+                    {(backupExport || backupExportNotice) && <p role="status" className="bn-settings-card-hint">
+                      {backupExport ? t(backupExport.stage === 'verifying-library' ? 'libraryBackupVerifying' : 'libraryBackupSaving','',{
+                        size:((backupExport.bytesDone || 0)/1048576).toFixed(1)
+                      }) : backupExportNotice}
+                    </p>}
                   </div>
                 </div>
               </div>
@@ -349,12 +359,13 @@ export const SettingsModal = ({
                   <div className="bn-settings-card-text">
                     <h4 className="bn-settings-card-h4">{t('restoreBackupFileTitle', 'กู้คืนข้อมูลจากไฟล์สำรอง (.json หรือ .bnote)')}</h4>
                     <p className="bn-settings-card-hint">
-                      {t('restoreBackupFileDesc', 'นำเข้าไฟล์สำรองที่เคยบันทึกไว้ เพื่อกู้คืนสมุดบันทึกทั้งหมดกลับมา')}
+                      {t('libraryBackupRestoreDescription')}
                     </p>
                     <div style={{ marginTop: '12px' }}>
                       <button
                         type="button"
                         className="bn-settings-btn-alt"
+                        disabled={!!backupExport}
                         onClick={() => fileInputRef.current?.click()}
                       >
                         <Upload size={14} />

@@ -53,7 +53,7 @@ export const createBackupRecovery = ({ canRestore = () => true, pauseBackups, fl
     return running;
   };
   return { run, cancel: () => {
-    if (!snapshot.active || !['waiting','checking'].includes(snapshot.phase) || !abortController || abortController.signal.aborted) return false;
+    if (!snapshot.active || !['waiting','checking','confirming','protecting'].includes(snapshot.phase) || !abortController || abortController.signal.aborted) return false;
     abortController.abort(); return true;
   }, getSnapshot: () => snapshot,
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },

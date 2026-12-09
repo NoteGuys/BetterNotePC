@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 
 // The marker retains the trigger's layout position; the menu escapes clipping
 // ancestors. Only open menus observe layout, and scroll/resize share one frame.
-export const ViewportPopover = ({ children, onDismiss, align = 'start' }) => {
+export const ViewportPopover = ({ children, onDismiss, align = 'start', restoreFocusOnEscape = true, keepAnchorVisible = false }) => {
   const marker = useRef(null), menu = useRef(null), dismiss = useRef(onDismiss);
   dismiss.current = onDismiss;
   useLayoutEffect(() => {
@@ -18,6 +18,12 @@ export const ViewportPopover = ({ children, onDismiss, align = 'start' }) => {
       const width=viewport?.width||window.innerWidth,height=viewport?.height||window.innerHeight;
       Object.assign(element.style,{maxWidth:Math.max(0,width-edge*2)+'px',maxHeight:Math.max(0,height-edge*2)+'px'});
       const r=anchor.getBoundingClientRect(),box=element.getBoundingClientRect();
+      if (keepAnchorVisible) {
+        const stage = anchor.closest('.bn-editor-canvas-stage')?.getBoundingClientRect();
+        const outside = r.bottom <= Math.max(top, stage?.top ?? top) || r.top >= Math.min(top + height, stage?.bottom ?? top + height) ||
+          r.right <= Math.max(left, stage?.left ?? left) || r.left >= Math.min(left + width, stage?.right ?? left + width);
+        if (outside) { dismiss.current?.(); return; }
+      }
       const below=top+height-edge-r.bottom-gap,above=r.top-top-edge-gap;
       const up=box.height>below && above>below;
       const available=Math.max(0,up?above:below);
@@ -31,12 +37,12 @@ export const ViewportPopover = ({ children, onDismiss, align = 'start' }) => {
     };
     const schedule=()=>{if(!frame)frame=window.requestAnimationFrame(position);};
     const outside=event=>{if(!element.contains(event.target)&&!anchor.contains(event.target))dismiss.current?.();};
-    const escape=event=>{if(event.key==='Escape'){event.stopPropagation();dismiss.current?.();anchor.querySelector('button')?.focus({preventScroll:true});}};
+    const escape=event=>{if(restoreFocusOnEscape && event.key==='Escape'){event.stopPropagation();dismiss.current?.();anchor.querySelector('button')?.focus({preventScroll:true});}};
     const observer=new ResizeObserver(schedule);observer.observe(anchor);observer.observe(element);
     position();document.addEventListener('scroll',schedule,true);document.addEventListener('pointerdown',outside,true);document.addEventListener('keydown',escape);
     window.addEventListener('resize',schedule);viewport?.addEventListener('resize',schedule);viewport?.addEventListener('scroll',schedule);
     return()=>{observer.disconnect();if(frame)window.cancelAnimationFrame(frame);document.removeEventListener('scroll',schedule,true);document.removeEventListener('pointerdown',outside,true);document.removeEventListener('keydown',escape);window.removeEventListener('resize',schedule);viewport?.removeEventListener('resize',schedule);viewport?.removeEventListener('scroll',schedule);};
-  },[align]);
+  },[align,keepAnchorVisible,restoreFocusOnEscape]);
   const originalRef=children.ref;
   return <><span ref={marker} hidden />{createPortal(cloneElement(children,{
     ref:node=>{menu.current=node;if(typeof originalRef==='function')originalRef(node);else if(originalRef)originalRef.current=node;},

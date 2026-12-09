@@ -1,10 +1,12 @@
 import {runHeavyJob} from './foregroundJobs.js';
 import { t } from './i18n.js';
 import { createBackupRecovery } from './backupRecoveryCore.js';
-import { getBackupRecoveryReceipt } from './db.js';
+import { getBackupRecoveryReceipt, clearLibraryRestoreStage, notifyBackupChange } from './db.js';
 import { flushLocalSaves } from './localSaveService.js';
 import { notebookHistoryStore } from './notebookHistoryService.js';
 import { setNotebookCoverLibraryVisible, queueNotebookCover } from './notebookCoverService.js';
+import { saveLibraryBackup } from './fullBackupService.js';
+import { appCacheService } from './appCacheService.js';
 
 let editorActive = false;
 let pauseBackups = () => ({ wait: async () => {}, resume: () => {} });
@@ -15,20 +17,37 @@ const commitInWorker = async (input, publish, {signal,report} = {}) => {
   const { default: RecoveryWorker } = await import('./backupRecovery.worker.js?worker&inline');
   const operationId = crypto.randomUUID();
   let worker, timer, cancel;
-  let writing = false;
+  let writing = false, beforeCommit, stopped = false;
+  const preparation = input.replace ? new AbortController() : null;
   try {
     const result = await new Promise((resolve, reject) => {
       worker = new RecoveryWorker();
       // Limit validation only. Once writing starts, await commit/abort instead of timing it out.
       const arm = () => { clearTimeout(timer);timer = setTimeout(() => reject(fault('backup-read-timeout')), 180000); };
       arm();
-      cancel = () => { if (!writing) reject(fault('backup-recovery-cancelled')); };
+      cancel = () => { if (!writing) { preparation?.abort(); reject(fault('backup-recovery-cancelled')); } };
       signal?.addEventListener('abort',cancel,{once:true});
       if (signal?.aborted) { cancel();return; }
+      const commit = () => {
+        if (stopped) return;
+        if (signal?.aborted) { cancel(); return; }
+        try { worker.postMessage({commit:operationId}); }
+        catch { reject(fault('backup-recovery-write-failed')); return; }
+        writing = true; clearTimeout(timer); publish('writing');
+      };
       worker.onmessage = ({ data }) => {
         if (data.phase === 'ready') {
           if (signal?.aborted) { cancel();return; }
-          writing = true;clearTimeout(timer);publish('writing');worker.postMessage({commit:operationId});
+          if (!input.replace) { commit(); return; }
+          clearTimeout(timer);
+          beforeCommit = (async () => {
+            publish('confirming', data.summary);
+            if (!await input.confirm(data.summary, preparation.signal) || signal?.aborted || stopped) throw fault('backup-recovery-cancelled');
+            publish('protecting');
+            const saved = await saveLibraryBackup({beforeRestore:true,signal:preparation.signal,progress:value=>publish('protecting',value)});
+            if (!saved) throw fault('backup-recovery-cancelled');
+            commit();
+          })().catch(reject);
         }
         else if (data.phase === 'writing') { writing = true; clearTimeout(timer); publish('writing'); }
         else if (data.progress) { arm();report?.(data.progress); }
@@ -38,19 +57,26 @@ const commitInWorker = async (input, publish, {signal,report} = {}) => {
       worker.onerror = () => reject(fault('backup-recovery-write-failed'));
       worker.onmessageerror = () => reject(fault('backup-recovery-write-failed'));
       const bytes = input.encoded;
-      worker.postMessage({ operationId, requireCommit: true, data: input.data, file: input.file, encoded: bytes, sync: input.sync, copyLabel:t('driveSyncCopyLabel') }, bytes instanceof ArrayBuffer ? [bytes] : []);
+      worker.postMessage({ operationId, requireCommit: true, data: input.data, file: input.file, encoded: bytes, sync: input.sync,
+        replace:input.replace, copyLabel:t('driveSyncCopyLabel') }, bytes instanceof ArrayBuffer ? [bytes] : []);
     });
     return { ...result, folder: input.folder, source: input.source, recoveredFolderNotebookIds: input.recoveredFolderNotebookIds || [], ignoredRetiredNotebookIds: input.ignoredRetiredNotebookIds || [] };
   } catch (error) {
+    stopped = true;
+    preparation?.abort();
     worker?.terminate();
-    if (!writing && error.code === 'backup-recovery-cancelled') throw error;
+    if (!writing) throw error;
     // A worker can fail after commit but before its reply. The receipt shares the transaction.
     let receipt;
     try { receipt = await getBackupRecoveryReceipt(); }
     catch (_) { throw fault('backup-recovery-unconfirmed'); }
     if (receipt?.operationId === operationId) return { ...receipt.result, folder: input.folder, source: input.source, recoveredFolderNotebookIds: input.recoveredFolderNotebookIds || [], ignoredRetiredNotebookIds: input.ignoredRetiredNotebookIds || [] };
     throw error;
-  } finally { clearTimeout(timer);signal?.removeEventListener('abort',cancel);worker?.terminate(); }
+  } finally {
+    clearTimeout(timer); signal?.removeEventListener('abort',cancel); worker?.terminate();
+    if (beforeCommit) await beforeCommit;
+    if (input.replace) await clearLibraryRestoreStage(operationId).catch(()=>{});
+  }
 };
 export const backupRecovery = createBackupRecovery({
   canRestore: () => !editorActive, pauseBackups: () => pauseBackups(), flushLocalSaves, runHeavyWork: runHeavyJob,
@@ -74,9 +100,13 @@ export const backupRecovery = createBackupRecovery({
     return aggregate;
   },
   afterCommit: async result => {
-    if (!result.notebooks.length && !result.foldersCount) return;
+    if (!result.replacedLibrary && !result.notebooks.length && !result.foldersCount) return;
     const ids = result.notebooks.map(note => note.id);
-    notebookHistoryStore.clearNotebooks(ids);
+    if (result.replacedLibrary) {
+      notebookHistoryStore.clear();
+      appCacheService.clearAll();
+      notifyBackupChange();
+    } else notebookHistoryStore.clearNotebooks(ids);
     ids.forEach(queueNotebookCover);
     const refreshed = await Promise.allSettled([...restoredListeners].map(listener => Promise.resolve().then(() => listener(result))));
     if (refreshed.some(item => item.status === 'rejected')) throw new Error('Recovery library refresh failed');

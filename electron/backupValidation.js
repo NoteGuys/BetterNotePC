@@ -1,18 +1,17 @@
 const fault = code => Object.assign(new Error(code), { code });
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const validId = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 512;
-export function createNotebookValidator(value, count) {
-  if (!object(value) || !validId(value.id) || !Number.isInteger(count) || count < 1 ||
+export function validateNotebookHeader(value, count) {
+  if (!object(value) || !validId(value.id) || !Number.isSafeInteger(count) || count < 1 ||
       value.name !== undefined && typeof value.name !== 'string' ||
       value.updatedAt !== undefined && (!Number.isFinite(value.updatedAt) || value.updatedAt < 0) ||
       value.folderId != null && !validId(value.folderId) ||
       value.pageCount !== undefined && value.pageCount !== count) throw fault('invalid-backup-data');
-  const ids = new Set(), indexes = new Set(), originals = new Map(), references = [];
-  return { page(page, index) {
-    if (!object(page) || !validId(page.id) || ids.has(page.id) ||
-        page.notebookId !== undefined && page.notebookId !== value.id) throw fault('invalid-backup-data');
+}
+export function describeBackupPage(page, index) {
+    if (!object(page) || !validId(page.id)) throw fault('invalid-backup-data');
     const pageIndex = page.pageIndex ?? index;
-    if (!Number.isInteger(pageIndex) || pageIndex < 0 || pageIndex >= count || indexes.has(pageIndex)) throw fault('invalid-backup-data');
+    if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw fault('invalid-backup-data');
     for (const key of ['strokes', 'textElements', 'imageElements', 'drawings', 'textBlocks', 'images']) {
       if (page[key] !== undefined && !Array.isArray(page[key])) throw fault('invalid-backup-data');
     }
@@ -30,18 +29,38 @@ export function createNotebookValidator(value, count) {
       if (key === 'textElements' && element.text !== undefined && typeof element.text !== 'string' ||
           key === 'imageElements' && element.src !== undefined && typeof element.src !== 'string') throw fault('invalid-backup-data');
     }
-    ids.add(page.id); indexes.add(pageIndex);
-    if(page.pdfOriginal?.id && (!originals.has(page.pdfOriginal.id)||originals.get(page.pdfOriginal.id).index<pageIndex))originals.set(page.pdfOriginal.id,{index:pageIndex,valid:/^data:application\/pdf(?:;[^,]*)?;base64,/i.test(page.pdfOriginal.dataUrl||'')});
     if(page.pdfLazyRaster!==undefined){
       if(page.pdfLazyRaster!==1 || !validId(page.pdfOriginalId) || !Number.isInteger(page.pdfPageNumber) || page.pdfPageNumber<1 ||
          !/^[a-f0-9]{64}$/i.test(page.pdfOriginalDigest||'') || !/^data:image\/jpeg;base64,/i.test(page.pdfPageImage||''))throw fault('invalid-backup-data');
-      references.push(page.pdfOriginalId);
     }
-    return {...page,notebookId:value.id,pageIndex};
-  }, finish(){
+    return { id: page.id, notebookId: page.notebookId, pageIndex,
+      originalId: page.pdfOriginal?.id,
+      originalValid: typeof page.pdfOriginal?.dataUrl === 'string' && /^data:application\/pdf(?:;[^,]*)?;base64,[a-z0-9+/]/i.test(page.pdfOriginal.dataUrl),
+      reference: page.pdfLazyRaster === undefined ? null : page.pdfOriginalId };
+}
+export function validatePageDescriptions(value, count, descriptions) {
+  validateNotebookHeader(value, count);
+  const ids = new Set(), indexes = new Set(), originals = new Map(), references = [];
+  for (const {id, notebookId, pageIndex, originalId, originalValid, reference} of descriptions) {
+    if (ids.has(id) || indexes.has(pageIndex) || pageIndex >= count ||
+        notebookId !== undefined && notebookId !== value.id) throw fault('invalid-backup-data');
+    ids.add(id); indexes.add(pageIndex);
+    if (originalId && (!originals.has(originalId) || originals.get(originalId).index < pageIndex)) {
+      originals.set(originalId, {index: pageIndex, valid: originalValid});
+    }
+    if (reference) references.push(reference);
+  }
     if(ids.size!==count)throw fault('invalid-backup-data');
     for(const id of references)if(!originals.get(id)?.valid)throw fault('backup-incomplete');
-  }};
+}
+export function createNotebookValidator(value, count) {
+  validateNotebookHeader(value, count);
+  const descriptions = [];
+  return { page(page, index) {
+    const description = describeBackupPage(page, index);
+    descriptions.push(description);
+    return {...page, notebookId:value.id, pageIndex:description.pageIndex};
+  }, finish(){ validatePageDescriptions(value, count, descriptions); }};
 }
 export function validateNotebook(value) {
   if(!object(value)||!Array.isArray(value.pages))throw fault('invalid-backup-data');

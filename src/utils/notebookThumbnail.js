@@ -2,6 +2,7 @@ import { renderStroke } from './inkingEngine.js';
 import { renderPaperBackground } from './paperRenderer.js';
 import { isWhiteboardPage, getWhiteboardContentBounds } from './whiteboard.js';
 import { PAPER_TEMPLATES } from '../data/templates.js';
+import { drawFormattedText } from './richText.js';
 
 // Only the preview bitmap is scaled; note coordinates and export quality stay intact.
 export const getThumbnailDimensions = bounds => {
@@ -37,13 +38,7 @@ export const renderNotebookThumbnail = async (page, templateId = 'dotted') => {
     for (const image of page.imageElements || []) if (image.layer !== 'over' && image.src) await drawImage(image);
     for (const stroke of page.strokes || []) renderStroke(ctx, stroke);
     for (const image of page.imageElements || []) if (image.layer === 'over' && image.src) await drawImage(image);
-    for (const text of page.textElements || []) {
-      ctx.save();
-      ctx.font = (text.bold ? 'bold ' : '500 ') + (text.fontSize || 20) + 'px ' + (text.fontFamily || 'Inter, Segoe UI, Leelawadee UI, sans-serif');
-      ctx.fillStyle = text.color || '#000000'; ctx.textBaseline = 'top';
-      String(text.text || '').split('\n').forEach((line, index) => ctx.fillText(line, text.x + 4, text.y + 4 + index * (text.fontSize || 20) * 1.35));
-      ctx.restore();
-    }
+    for (const text of page.textElements || []) drawFormattedText(ctx, text);
     const blob = await canvas.convertToBlob({ type: 'image/png' });
     return { bytes: await blob.arrayBuffer(), width: size.width, height: size.height };
   } finally { canvas.width = canvas.height = 1; }

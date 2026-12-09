@@ -1682,33 +1682,59 @@ input, textarea, select {
   background: rgba(59, 130, 246, 0.05);
 }
 
-.bn-text-textarea {
-  width: 100%;
-  background: transparent;
-  border: none;
-  outline: none;
-  resize: none;
-  font-family: inherit;
-  font-size: inherit;
-  font-weight: 500;
-  line-height: 1.35;
+.bn-text-open, .bn-text-preview, .bn-text-input {
   display: block;
+  min-width: 100%;
+  color: inherit;
+  font: inherit;
+  line-height: 1.35;
+  text-align: start;
+  white-space: pre;
 }
 
-.bn-text-delete-btn {
-  position: absolute;
-  top: -10px;
-  right: -10px;
-  background: #ef4444;
-  color: #ffffff;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: var(--shadow-sm);
+.bn-text-open { padding: 0; border: 0; background: none; cursor: text; }
+.bn-text-input { outline: none; user-select: text; cursor: text; }
+.bn-text-box-empty .bn-text-input::before {
+  content: attr(data-placeholder); position: absolute; color: #64748b; pointer-events: none;
 }
+.bn-text-input [data-bn-format] { line-height: 1.35; }
+.bn-text-box-empty:not(.bn-text-box-active) .bn-text-open { min-height: 1.35em; }
+.bn-text-toolbar {
+  padding: 5px;
+  background: var(--bg-secondary, #18181b);
+  color: var(--text-primary, #f1f5f9);
+  border: 1px solid var(--border-color, #41414b);
+  border-radius: 11px;
+  box-shadow: 0 8px 26px #0005;
+  font-size: 13px;
+  line-height: 1.25;
+  min-width: min(320px, calc(100vw - 16px));
+}
+.bn-text-toolbar-controls, .bn-text-format-options { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; }
+.bn-text-toolbar button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  min-width: 44px; min-height: 44px; padding: 0 8px; border: 1px solid transparent;
+  border-radius: 7px; color: inherit; background: transparent; cursor: pointer; touch-action: manipulation;
+}
+.bn-text-toolbar button:hover, .bn-text-toolbar button[aria-expanded="true"] { background: #64748b25; }
+.bn-text-toolbar button[aria-pressed="true"], .bn-text-toolbar button[aria-pressed="mixed"] {
+  background: #3b82f629; border-color: #3b82f68c;
+}
+.bn-text-toolbar button:focus-visible { outline: 2px solid #60a5fa; outline-offset: -2px; }
+.bn-text-format-options { padding-top: 4px; margin-top: 4px; border-top: 1px solid #64748b50; }
+.bn-text-format-custom { display: flex; gap: 4px; align-items: center; margin-inline-start: 4px; }
+.bn-text-format-custom > input {
+  width: 86px; min-height: 36px; padding: 4px 7px; color: inherit; font: inherit;
+  border-radius: 6px; border: 1px solid #64748b80; background: transparent;
+}
+.bn-text-format-custom .bn-color-wheel {
+  flex-basis: 36px;
+  width: 36px;
+  height: 36px;
+}
+.bn-text-color-swatch { width: 22px; height: 22px; border: 1px solid #64748b; border-radius: 50%; }
+.bn-text-toolbar .bn-text-toolbar-delete { color: #ef4444; }
+.bn-text-input::selection, .bn-text-input *::selection { background: #60a5fa7f; }
 
 /* ==========================================================================
    FLOATING PAGE NAVIGATION BAR
@@ -7877,6 +7903,7 @@ svg.bn-star-gold {
 .bn-backup-recovery-overlay > div { background: #1e293b; padding: 24px 32px; border-radius: 14px; max-width: 520px; text-align: center; }
 .bn-backup-recovery-overlay p { margin: 0 0 10px; font-weight: 600; }
 .bn-backup-recovery-overlay small { color: #cbd5e1; }
+.bn-library-restore-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; margin-top: 20px; }
 
 /* Keep the larger picker within the existing toolbar color group's width. */
 .bn-color-wheel-group { gap: 2px; }

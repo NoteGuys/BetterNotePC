@@ -2,6 +2,7 @@
 const fs=require('node:fs'),disk=fs.promises,path=require('node:path'),assert=require('node:assert/strict'),esbuild=require('esbuild');
 const {chromium}=require(process.env.BETTERNOTE_PLAYWRIGHT_PATH||'playwright');
 const {createBackupReaderClient}=require('../electron/backupReaderClient.cjs');
+const {createLibraryBackupSaver}=require('../electron/libraryBackupSave.cjs');
 const {setupRecoveryWorker}=require('./helpers/recovery-worker.cjs');
 const root=fs.realpathSync(path.resolve(__dirname,'..')),qaRoot=process.env.BETTERNOTE_QA_TEMP;
 if(!qaRoot||!path.isAbsolute(qaRoot))throw Error('Use isolated QA storage.');
@@ -19,6 +20,7 @@ import{prepareBackup}from'./electron/backupValidation.js';
 window.qa={db,files,recovery,local,history,backup,lang,prepareBackup,alerts:[],native:[],scans:[],closeResults:[],workerResults:0};
 window.alert=text=>qa.alerts.push(text);window.confirm=()=>true;
 window.electronAPI={isElectron:true,saveBackup:async command=>{qa.native.push(command.action);return command.action==='inspect'?{success:true,targets:[]}:{success:false,reason:'unsupported-environment'};},
+saveLibraryBackup:async command=>saveLibraryBridge({...command,...(command.bytes?{bytes:Array.from(new Uint8Array(command.bytes))}:{})}),
 scanBackupFolder:async(folder,options)=>{qa.scans.push({folder,options});if(qa.scanGate)await qa.scanGate;return scanBridge(folder,options);},
 onCloseSaveRequest:callback=>{qa.closeRequest=callback;return()=>{qa.closeRequest=null;};},onCloseSaveCancelled:()=>()=>{},setLocalSaveGuardReady:()=>{},completeCloseSaveRequest:result=>qa.closeResults.push(result)};
 const NativeWorker=window.Worker;
@@ -35,7 +37,9 @@ qa.holdScan=()=>{qa.scanGate=new Promise(resolve=>qa.releaseScan=resolve);};qa.s
 (async()=>{
  const fixture=await disk.mkdtemp(path.join(qaRoot,'betternote-recovery-atomic-')),folder=path.join(fixture,'selected'),file=path.join(folder,'Full_System','BetterNote_Latest_Backup.json');
  await disk.mkdir(path.dirname(file),{recursive:true});const write=async data=>disk.writeFile(file,JSON.stringify(data));await write(incoming);
- const reader=createBackupReaderClient();let browser;const check=async(name,fn)=>{await fn();passed.push(name);console.log('PASS '+name);};
+ const reader=createBackupReaderClient();let browser,copyPath,failSave;
+ const saver=createLibraryBackupSaver({dialog:{showSaveDialog:async()=>({filePath:copyPath,canceled:!copyPath})},getWindow:()=>null});
+ const check=async(name,fn)=>{await fn();passed.push(name);console.log('PASS '+name);};
  try{
   const assets=path.join(root,'dist/assets'),cover=fs.readdirSync(assets).find(name=>/^notebookCover\.worker-.*\.js$/.test(name));
   const plugin={name:'qa-recovery-app',setup(build){setupRecoveryWorker(build);
@@ -52,6 +56,8 @@ qa.holdScan=()=>{qa.scanGate=new Promise(resolve=>qa.releaseScan=resolve);};qa.s
   const context=await browser.newContext({viewport:{width:1360,height:900}});await context.route('**/*',route=>route.request().url()===origin?route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><div id="root"></div>'}):route.abort());
   const page=await context.newPage(),errors=[];page.on('pageerror',error=>errors.push(error.message));
   await page.exposeFunction('scanBridge',(selected,options)=>{assert.equal(path.resolve(selected),path.resolve(folder));return reader.execute({folderPath:selected,previewOnly:options?.previewOnly===true});});
+  await page.exposeFunction('saveLibraryBridge',command=>failSave ? {success:false,reason:'ENOSPC'} :
+   saver.execute({...command,...(command.bytes?{bytes:Uint8Array.from(command.bytes).buffer}:{})}));
   await page.goto(origin);await page.addStyleTag({content:fs.readFileSync(path.join(root,'src/index.css'),'utf8')});await page.addScriptTag({content:bundle.outputFiles[0].text});
   const reset=async()=>{await page.evaluate(source=>qa.reset(source),seed);await page.waitForFunction(()=>qa.library&&qa.closeRequest);await page.evaluate(()=>qa.backup.stopScheduledSync());};
   const state=()=>page.evaluate(async()=>({folders:await qa.db.getAllFolders(),notes:await qa.db.getAllNotebooks(),a:await qa.db.getBackupNotebookSnapshot('a'),b:await qa.db.getBackupNotebookSnapshot('b'),receipt:await qa.db.getBackupRecoveryReceipt(),contentBase:await qa.db.getSetting('backup_restore_content_base_v1')}));
@@ -79,9 +85,90 @@ qa.holdScan=()=>{qa.scanGate=new Promise(resolve=>qa.releaseScan=resolve);};qa.s
    await reset();const before=await state();for(const language of ['en','th','zh','ru']){await page.evaluate(async language=>{qa.lang.setAppLanguage(language);await qa.library.onImportBackup(new File(['{"notebooks":[{"id":"a","pages":[]}]}'],'broken.json'));},language);
     assert.equal(await page.evaluate(()=>qa.alerts.at(-1)),await page.evaluate(()=>qa.lang.t('backupReadInvalid')));assert.deepEqual(await state(),before);}
   });
-  await check('Manual JSON is parsed in the local worker and refreshes the real App',async()=>{
-   await reset();await page.evaluate(async input=>{const file=new File([JSON.stringify(input)],'restore.json');file.text=()=>{throw Error('UI must not parse this file');};await qa.library.onImportBackup(file);},incoming);
-   assert.equal((await state()).a.name,'Restored A');assert.equal(await page.evaluate(()=>qa.alerts.at(-1)),await page.evaluate(()=>qa.lang.t('backupReadRestored','',{count:2})));
+  await check('Manual restore rejects truncated JSON, a missing folder, and a missing PDF source before confirmation',async()=>{
+   await reset();const before=await state();
+   const pdf=note('pdf');
+   Object.assign(pdf.pages[0],{pdfLazyRaster:1,pdfOriginalId:'missing-original',pdfOriginalDigest:'a'.repeat(64),
+    pdfPageNumber:1,pdfPageImage:'data:image/jpeg;base64,c3ludGhldGlj'});
+   const invalid=[
+    ['{"version":1,"notebooks":[','backupReadInvalid'],
+    [JSON.stringify({notebooks:[{...note('orphan'),folderId:'missing-folder'}]}),'backupReadIncomplete'],
+    [JSON.stringify({notebooks:[pdf]}),'backupReadIncomplete'],
+   ];
+   for (const [contents,key] of invalid) {
+    await page.evaluate(contents=>qa.library.onImportBackup(new File([contents],'broken.json')),contents);
+    assert.equal(await page.evaluate(()=>qa.alerts.at(-1)),await page.evaluate(key=>qa.lang.t(key),key));
+    assert.equal(await page.getByRole('alertdialog').count(),0);
+    assert.deepEqual(await state(),before);
+   }
+  });
+  const startReplace=async input=>{
+   await page.evaluate(input=>{qa.replaceJob=qa.library.onImportBackup(new File([JSON.stringify(input)],'restore.json'));},input);
+   await page.getByRole('alertdialog').waitFor();
+  };
+  await check('Manual JSON replaces the complete library only after a verified rollback copy',async()=>{
+   await reset();copyPath=path.join(fixture,'before-restore.json');
+   await page.evaluate(()=>qa.db.saveSetting('local_backup_path','synthetic-preference'));
+   await startReplace(incoming);
+   assert.match(await page.getByRole('alertdialog').innerText(),/1 notebooks.*1 folders.*1 pages/);
+   assert.equal((await state()).a.name,'a');
+   await page.getByRole('button',{name:'Save current library and restore'}).click();
+   await page.evaluate(()=>qa.replaceJob);
+   assert.equal((await state()).a.name,'Restored A');assert.equal((await state()).b,null);
+   assert.equal(await page.evaluate(()=>qa.db.getSetting('local_backup_path')),'synthetic-preference');
+   const before=JSON.parse(await disk.readFile(copyPath,'utf8'));
+   assert.deepEqual(before.notebooks.map(note=>note.id),['a','b']);
+   assert.deepEqual(before.notebooks[0].pages, seed.notebooks[0].pages);
+   await page.waitForFunction(()=>qa.tabs.tabs.length===0);
+   copyPath=path.join(fixture,'before-undo-restore.json');
+   await startReplace(before);
+   await page.getByRole('button',{name:'Save current library and restore'}).click();
+   await page.evaluate(()=>qa.replaceJob);
+   assert.deepEqual((await state()).a.pages,seed.notebooks[0].pages);assert.ok((await state()).b);
+  });
+  await check('Cancelling a replacement or failing to save its rollback copy preserves the whole original library',async()=>{
+   await reset();const before=await state();
+   await startReplace(incoming);await page.getByRole('alertdialog').getByRole('button',{name:'Cancel'}).click();
+   await page.evaluate(()=>qa.replaceJob);assert.deepEqual(await state(),before);
+   copyPath=null;await startReplace(incoming);await page.getByRole('button',{name:'Save current library and restore'}).click();
+   await page.evaluate(()=>qa.replaceJob);assert.deepEqual(await state(),before);
+   failSave=true;
+   try {
+    await startReplace(incoming);await page.getByRole('button',{name:'Save current library and restore'}).click();
+    await page.evaluate(()=>qa.replaceJob);assert.deepEqual(await state(),before);
+    assert.equal(await page.evaluate(()=>qa.alerts.at(-1)),await page.evaluate(()=>qa.lang.t('backupDiskFull')));
+   } finally { failSave=false; }
+  });
+  await check('A native failure after clearing live stores rolls back full replacement',async()=>{
+   await reset();const before=await state();
+   const failed=await page.evaluate(async()=>{
+    const id=crypto.randomUUID();
+    const records=[{kind:'folder',value:{id:'new-folder',name:'New folder'}},
+     {kind:'notebook',value:{id:'n',pageCount:2,folderId:'new-folder'}},
+     {kind:'page',owner:0,value:{id:'p1',pageIndex:0}},{kind:'page',owner:0,value:{id:'p2',pageIndex:0}}];
+    await qa.db.stageLibraryRecords(id,0,records);
+    try {
+     await qa.db.replaceLibraryFromStage(id,{foldersCount:1,notebooksCount:1,notebooks:[{id:'n',pageCount:2}],deletedNotebooks:[]},records.length);
+     return false;
+    }catch(error){return error.name==='ConstraintError';}
+    finally{await qa.db.clearLibraryRestoreStage(id);}
+   });
+   assert.equal(failed,true);assert.deepEqual(await state(),before);
+  });
+  await check('An empty backup replaces the current library, then a legacy file restores into the empty library',async()=>{
+   await reset();copyPath=path.join(fixture,'before-empty.json');
+   await startReplace({version:1,folders:[],notebooks:[]});
+   await page.getByRole('button',{name:'Save current library and restore'}).click();
+   await page.evaluate(()=>qa.replaceJob);
+   assert.deepEqual((await state()).notes,[]);assert.deepEqual((await state()).folders,[]);
+   assert.ok(await page.evaluate(()=>qa.db.getSetting('initialDataSeeded')));
+   copyPath=path.join(fixture,'before-restore-into-empty.json');
+   await startReplace(incoming);
+   await page.getByRole('button',{name:'Save current library and restore'}).click();
+   await page.evaluate(()=>qa.replaceJob);
+   assert.equal((await state()).a.name,'Restored A');
+   const before=JSON.parse(await disk.readFile(copyPath,'utf8'));
+   assert.deepEqual(before.notebooks,[]);assert.deepEqual(before.folders,[]);
   });
   await check('Recovery blocks navigation and closing waits for commit and refresh',async()=>{
    await reset();await write(incoming);await page.evaluate(folder=>{qa.holdScan();qa.restoreJob=qa.backup.restoreFromCloudBackup(folder);},folder);await page.waitForFunction(()=>qa.scans.length===1);
@@ -151,5 +238,5 @@ qa.holdScan=()=>{qa.scanGate=new Promise(resolve=>qa.releaseScan=resolve);};qa.s
   });
   await check('Recovery produces no renderer errors',async()=>assert.deepEqual(errors,[]));
   await page.evaluate(()=>qa.stop());console.log(JSON.stringify({passed:passed.length,failed:0,fixture,syntheticDataOnly:true,realDriveAccess:false}));
- }finally{await reader.close();await browser?.close();}
+ }finally{saver.dispose();await reader.close();await browser?.close();}
 })().catch(error=>{console.error(error.stack);process.exitCode=1;});

@@ -19,12 +19,13 @@ const guardCompatibilityClick = (button, event) => {
   timer=setTimeout(clear,500);pendingClicks.set(document,clear);
 };
 // Activate completed pen taps without relying on Windows compatibility clicks.
-export const usePenButtonTap = (selector = 'button') => {
+export const usePenButtonTap = (selector = 'button', touchSelector) => {
   const press = useRef(null);
   const targetAt = event => event.target.closest?.(selector);
   return {
     onPointerDownCapture(event) {
-      if (event.pointerType !== 'pen' || event.button !== 0) return;
+      const isTouchTarget = event.pointerType === 'touch' && touchSelector && event.target.closest?.(touchSelector);
+      if ((event.pointerType !== 'pen' && !isTouchTarget) || event.button !== 0) return;
       const button = targetAt(event);
       press.current = button && !button.disabled ? { button, id: event.pointerId, x: event.clientX, y: event.clientY } : null;
     },

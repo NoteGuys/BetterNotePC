@@ -238,6 +238,59 @@ export const getBackupRecoveryReceipt = async () => {
   });
 };
 
+const libraryStageTag = 'library-restore-stage';
+const libraryStageRange = id => id
+  ? IDBKeyRange.bound([libraryStageTag, id, 0], [libraryStageTag, id, Number.MAX_SAFE_INTEGER])
+  : IDBKeyRange.bound([libraryStageTag], [libraryStageTag, []]);
+
+// Staged payloads use reserved array keys, disjoint from existing setting keys.
+// They are inert until one transaction replaces the live library.
+export const clearLibraryRestoreStage = id => writeTransaction('settings', (tx, done) => {
+  tx.objectStore('settings').delete(libraryStageRange(id));
+  done();
+});
+
+export const stageLibraryRecords = (id, offset, records) => writeTransaction('settings', (tx, done) => {
+  const store = tx.objectStore('settings');
+  records.forEach((record, index) => store.add({key:[libraryStageTag,id,offset+index], value:record}));
+  done();
+});
+
+export const replaceLibraryFromStage = (operationId, summary, recordsCount) => writeTransaction(
+  ['folders', 'notebooks', 'pages', 'settings'], (tx, done, abort) => {
+    const settings = tx.objectStore('settings');
+    const { deletedNotebooks, ...counts } = summary;
+    const result = { ...counts, replacedLibrary: true };
+    for (const name of ['pages', 'notebooks', 'folders']) tx.objectStore(name).clear();
+    let restored = 0;
+    const request = settings.openCursor(libraryStageRange(operationId));
+    request.onsuccess = () => {
+      try {
+        const cursor = request.result;
+        if (!cursor) {
+          if (restored !== recordsCount) { abort(Error('Incomplete staged library')); return; }
+          for (const key of ['backup_restore_receives_v1', 'backup_restore_folders_v1', 'backup_restore_content_base_v1',
+            'drive_sync_base_v1', 'local_sync_base_v1']) settings.delete(key);
+          settings.put({key:'initialDataSeeded',value:true});
+          settings.put({key:'backup_deleted_notebooks_v2',value:deletedNotebooks});
+          settings.put({key:'backup_recovery_receipt',value:{operationId,result}});
+          done(result);
+          return;
+        }
+        const { kind, value, owner } = cursor.value.value;
+        let put;
+        if (kind === 'page') put = tx.objectStore('pages').add({...value, notebookId:summary.notebooks[owner].id});
+        else if (kind === 'notebook') put = tx.objectStore('notebooks').add(value);
+        else if (kind === 'folder') put = tx.objectStore('folders').add(value);
+        else { abort(Error('Invalid staged record')); return; }
+        put.onsuccess = () => {
+          try { cursor.delete(); restored++; cursor.continue(); } catch (error) { abort(error); }
+        };
+      } catch (error) { abort(error); }
+    };
+  }
+);
+
 // ==================== FOLDERS ====================
 export const getFolders = async (parentId = null) => {
   const store = await getStore('folders', 'readonly');

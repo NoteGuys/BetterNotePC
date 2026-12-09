@@ -241,7 +241,7 @@ export const NoteEditor = ({
   };
   const navigationRef = useRef(null);
   const [endPullReady, setEndPullReady] = useState(false);
-  const duplicatingEndPage = useRef(false);
+  const addingEndPage = useRef(false);
   const shortcutTracker = useMemo(createPenShortcutTracker, [notebook.id]);
   const shortcutGesture = useMemo(() => createPenButtonGesture(), [notebook.id]);
   const shortcuts = useMemo(() => normalizePenShortcuts(initialPrefs.penShortcuts), [initialPrefs.penShortcuts]);
@@ -385,12 +385,12 @@ export const NoteEditor = ({
     isPinchingActiveRef.current = false;
   };
   const navigationTargetIsControl = target => !!target?.closest?.(
-    'input, textarea, select, button, [contenteditable="true"], .bn-modal-backdrop, .bn-lasso-menu, .bn-whiteboard-viewport'
+    'input, textarea, select, button, [contenteditable="true"], .bn-text-box, .bn-text-toolbar, .bn-modal-backdrop, .bn-lasso-menu, .bn-whiteboard-viewport'
   );
   const endPageForPull = stage => {
     const last = pagesRef.current.at(-1);
     if (!last || isWhiteboardPage(last, notebook.templateId) ||
-        isLoading || loadError || activeTool === 'snip' || historySession.getSnapshot().busy || duplicatingEndPage.current ||
+        isLoading || loadError || activeTool === 'snip' || historySession.getSnapshot().busy || addingEndPage.current ||
         isAddPageModalOpen || isExportModalOpen || !atStageEnd(stage, scrollDirection)) return null;
     if (scrollDirection !== 'vertical' && pagesRef.current[currentPageIndexRef.current]?.id !== last.id) return null;
     return last.id;
@@ -410,12 +410,12 @@ export const NoteEditor = ({
   const completeEndPull = (gesture, stage, x, y) => {
     if (!gesture?.endPageId || endPageForPull(stage) !== gesture.endPageId ||
         pullDistance(gesture, x, y, scrollDirection) < 72) return false;
-    duplicatingEndPage.current = true;
-    void handleDuplicatePage(pagesRef.current.length - 1, gesture.endPageId).catch(error => {
-      console.error('Page duplication failed:', error);
+    addingEndPage.current = true;
+    void handleInsertPageAfter(pagesRef.current.length - 1, gesture.endPageId).catch(error => {
+      console.error('Adding a page at the end failed:', error);
       alert(t('localSavePageChangeFailed'));
     }).finally(() => {
-      duplicatingEndPage.current = false;
+      addingEndPage.current = false;
     });
     return true;
   };
@@ -629,7 +629,7 @@ export const NoteEditor = ({
     });
   };
   const penShortcutAllowed = target => !isAddPageModalOpen && !isExportModalOpen &&
-    !target.closest?.('button, input, select, textarea, [contenteditable="true"], .bn-lasso-menu') &&
+    !target.closest?.('button, input, select, textarea, [contenteditable="true"], .bn-text-box, .bn-text-toolbar, .bn-lasso-menu') &&
     !navigationLocked() && !nav.hand && !nav.pinch && !nav.pan && !historySession.getSnapshot().busy;
   const runPenAction = action => {
     if (action === 'undo') handleUndo();
@@ -1311,6 +1311,7 @@ export const NoteEditor = ({
   // Keyboard shortcuts (Ctrl+Z, Ctrl+Y, Ctrl+V)
   useEffect(() => {
     const handleKeyDown = (e) => {
+      if (e.target.closest?.('.bn-text-box, .bn-text-toolbar')) return;
       if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
         e.preventDefault();
         if (e.shiftKey) {
@@ -1331,7 +1332,7 @@ export const NoteEditor = ({
     // Global native window paste handler
     const handleWindowPaste = (e) => {
       const tag = document.activeElement?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea') return;
+      if (tag === 'input' || tag === 'textarea' || document.activeElement?.isContentEditable) return;
       e.preventDefault();
       handlePasteClipboardImage();
     };
@@ -1463,9 +1464,8 @@ export const NoteEditor = ({
   };
 
   // Duplicate a specific page (from thumbnail 3-dots or wherever)
-  const handleDuplicatePage = async (pageIndex = currentPageIndexRef.current, requiredLastPageId) => {
+  const handleDuplicatePage = async (pageIndex = currentPageIndexRef.current) => {
     const candidate = pagesRef.current[pageIndex];
-    if (requiredLastPageId && candidate?.id !== requiredLastPageId) return false;
     let sourcePage;
     try { sourcePage = candidate?.__unloaded ? await ensurePage(candidate.id) : candidate; }
     catch (_) { alert(t('localSavePageChangeFailed')); return false; }
@@ -1478,25 +1478,26 @@ export const NoteEditor = ({
       imageElements: structuredClone(sourcePage.imageElements || []),
       updatedAt: Date.now()
     };
-    return changePageStructure({ kind: 'insert', page: clonedPage, afterPageId: sourcePage.id }, clonedPage.id, requiredLastPageId);
+    return changePageStructure({ kind: 'insert', page: clonedPage, afterPageId: sourcePage.id }, clonedPage.id);
   };
 
   // Insert Blank Page after a specific index
-  const handleInsertPageAfter = async (pageIndex = currentPageIndexRef.current) => {
+  const handleInsertPageAfter = async (pageIndex = currentPageIndexRef.current, requiredLastPageId) => {
     const previous = pagesRef.current[pageIndex];
     if (!previous) return;
+    const sizeId = previous.sizeId ?? previous.pageSize ?? notebook.sizeId ?? notebook.pageSize ?? 'A4';
+    const orientation = previous.orientation ?? previous.pageOrientation ?? notebook.orientation ?? notebook.pageOrientation ?? 'portrait';
     const newPage = {
       id: 'page-' + (globalThis.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2)),
       notebookId: notebook.id, pageIndex: 0,
       templateId: previous.templateId || notebook.templateId || 'blank',
       paperColor: previous.paperColor || notebook.paperColor || '#ffffff',
       paperPattern: previous.paperPattern || notebook.paperPattern || 'none',
-      pageSize: previous.pageSize || notebook.pageSize || 'A4',
-      pageOrientation: previous.pageOrientation || notebook.pageOrientation || 'portrait',
+      sizeId, orientation, pageSize: sizeId, pageOrientation: orientation,
       pageWidth: previous.pageWidth || 1200, pageHeight: previous.pageHeight || 1600,
       strokes: [], textElements: [], imageElements: [], updatedAt: Date.now()
     };
-    return changePageStructure({ kind: 'insert', page: newPage, afterPageId: previous.id }, newPage.id);
+    return changePageStructure({ kind: 'insert', page: newPage, afterPageId: previous.id }, newPage.id, requiredLastPageId);
   };
 
   // Delete Page
@@ -1674,7 +1675,7 @@ export const NoteEditor = ({
           onPointerCancel={handleStagePointerEnd}
           onLostPointerCapture={handleStagePointerEnd}
         >
-          {endPullReady && <div className="bn-end-pull-hint" role="status">{t('releaseToDuplicatePage')}</div>}
+          {endPullReady && <div className="bn-end-pull-hint" role="status">{t('releaseToAddBlankPage')}</div>}
           {/* Floating Gesture Toast for Two-Finger Tap Undo */}
           {gestureToast && (
             <div className="bn-gesture-toast">
@@ -1726,6 +1727,7 @@ export const NoteEditor = ({
                   onImageElementsChange={(newImgs) => handleImageElementsChange(newImgs, currentPage.id)}
                   onSnipComplete={handleSnipComplete}
                   onUndo={handleUndo}
+                  onRedo={handleRedo}
                 />
             </div>
           ) : scrollDirection === 'vertical' ? (
@@ -1778,6 +1780,7 @@ export const NoteEditor = ({
                         onImageElementsChange={(newImgs) => handleImageElementsChange(newImgs, p.id)}
                         onSnipComplete={handleSnipComplete}
                         onUndo={handleUndo}
+                        onRedo={handleRedo}
                       />
                     ) : (
                       /* Lightweight Virtual Placeholder: preserves exact scroll position with zero GPU memory */
@@ -1848,6 +1851,7 @@ export const NoteEditor = ({
                   onImageElementsChange={(newImgs) => handleImageElementsChange(newImgs, currentPage.id)}
                   onSnipComplete={handleSnipComplete}
                   onUndo={handleUndo}
+                  onRedo={handleRedo}
                 />
               </div>
             )

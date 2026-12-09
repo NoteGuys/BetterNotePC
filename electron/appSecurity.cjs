@@ -18,6 +18,11 @@ const validPath = value => value == null || (typeof value === 'string' && value.
 const validRequest = (channel, args) => {
   if(channel==='check-store-update')return args.length===0;
   const value = args[0];
+  if (channel === 'save-library-backup') return args.length === 1 && value && typeof value === 'object' && (
+    value.action === 'begin' ? typeof value.beforeRestore === 'boolean' :
+      ['chunk', 'finish', 'abort'].includes(value.action) && typeof value.id === 'string' && /^[a-f0-9-]{36}$/.test(value.id) &&
+      (value.action !== 'chunk' || Number.isSafeInteger(value.offset) && value.offset >= 0 &&
+        value.bytes instanceof ArrayBuffer && value.bytes.byteLength > 0 && value.bytes.byteLength <= 1048576));
   if(channel==='save-bnote-file')return value && typeof value==='object' && (
     value.action==='begin' ? typeof value.name==='string' && value.name.length<=512 && Number.isInteger(value.size) && value.size>0 && value.size<=272*1048576 :
     ['chunk','finish','abort'].includes(value.action) && typeof value.id==='string' && value.id.length<=64 &&

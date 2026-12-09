@@ -1,0 +1,173 @@
+.bn-modal-content.bn-pdf-import-dialog {
+  max-width: 580px;
+  --pdf-file-row: #202025;
+  --pdf-file-hover: #27272e;
+  --pdf-size-bg: #30343f;
+  --pdf-size-text: #c0c9d8;
+  --pdf-action-text: #d4d4d8;
+  --pdf-cancel-border: #3f3f46;
+}
+
+.bn-pdf-import-selection {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bn-pdf-import-selection-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: 10px;
+}
+
+.bn-pdf-import-summary {
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.bn-pdf-import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.bn-pdf-import-actions button,
+.bn-pdf-import-file-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 36px;
+  padding-inline: 5px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--pdf-action-text);
+  font-size: 12px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.bn-pdf-import-actions button:hover,
+.bn-pdf-import-file-remove:hover {
+  background: var(--pdf-file-hover);
+}
+
+.bn-pdf-import-dialog button.bn-pdf-import-remove:hover {
+  color: var(--accent-rose);
+}
+
+.bn-pdf-import-files {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  max-height: min(250px, 36vh);
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.bn-pdf-import-file {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding-inline: 12px 2px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--pdf-file-row);
+}
+
+.bn-pdf-import-file-icon {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 22px;
+  border-radius: 5px;
+  background: #dc373d;
+  color: white;
+}
+
+.bn-pdf-import-file-details {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.bn-pdf-import-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.bn-pdf-import-file-size {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 20px;
+  background: var(--pdf-size-bg);
+  color: var(--pdf-size-text);
+  font-size: 11px;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+.bn-pdf-import-file-remove {
+  width: 40px;
+  height: 40px;
+  color: var(--text-secondary);
+}
+
+.bn-pdf-import-dialog .bn-pdf-import-footer {
+  flex-wrap: wrap;
+}
+
+.bn-pdf-import-footer button {
+  min-height: 36px;
+  touch-action: manipulation;
+}
+
+.bn-pdf-import-footer .bn-btn-secondary {
+  border-color: var(--pdf-cancel-border);
+  background: transparent;
+  color: var(--pdf-action-text);
+}
+
+.bn-pdf-import-footer .bn-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+
+.bn-pdf-import-footer .bn-btn-primary svg {
+  flex-shrink: 0;
+}
+
+.bn-pdf-import-selection button:focus-visible,
+.bn-pdf-import-footer button:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
+}
+
+[data-theme="light"] .bn-pdf-import-dialog {
+  --pdf-file-row: #f8fafc;
+  --pdf-file-hover: #e9eef5;
+  --pdf-size-bg: #e8edf3;
+  --pdf-size-text: #475569;
+  --pdf-action-text: #334155;
+  --pdf-cancel-border: #cbd5e1;
+}
+
+[data-theme="light"] .bn-pdf-import-footer {
+  background: #f8fafc;
+}

@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   recordPerformance: data => ipcRenderer.invoke('record-performance', data).catch(()=>{}),
   exportDiagnostics: options => ipcRenderer.invoke('export-diagnostics', options),
   saveBnote: command => ipcRenderer.invoke('save-bnote-file', command),
+  saveLibraryBackup: command => ipcRenderer.invoke('save-library-backup', command),
   checkStoreUpdate: () => ipcRenderer.invoke('check-store-update'),
   getAppInfo: () => ipcRenderer.invoke('get-app-info'),
   setLocalSaveGuardReady: (state) => ipcRenderer.send('local-save-ready', state),

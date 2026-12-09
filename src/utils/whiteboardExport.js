@@ -1,5 +1,6 @@
 import { renderStroke } from './inkingEngine.js';
 import { getWhiteboardContentBounds } from './whiteboard.js';
+import { drawFormattedText } from './richText.js';
 
 export const getWhiteboardPdfDimensions = page => {
   const context = document.createElement('canvas').getContext('2d');
@@ -38,12 +39,7 @@ export const renderWhiteboardToDataUrl = async page => {
     if (performance.now() - sliceStarted > 8) { await new Promise(resolve => setTimeout(resolve, 0)); sliceStarted = performance.now(); }
   }
   await drawImages('over');
-  for (const text of page.textElements || []) {
-    ctx.save(); ctx.font = `${text.bold ? 'bold' : '500'} ${text.fontSize || 20}px ${text.fontFamily || 'Inter, sans-serif'}`;
-    ctx.fillStyle = text.color || '#000000'; ctx.textBaseline = 'top';
-    (text.text || '').split('\n').forEach((line, index) => ctx.fillText(line, text.x + 4, text.y + 4 + index * (text.fontSize || 20) * 1.35));
-    ctx.restore();
-  }
+  for (const text of page.textElements || []) drawFormattedText(ctx, text);
   const result = canvas.toDataURL('image/jpeg', 0.92);
   canvas.width = canvas.height = 1;
   return result;

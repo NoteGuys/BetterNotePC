@@ -2,7 +2,9 @@ import { cachedPdfRaster, loadPdfRaster } from '../../services/pdfRasterService.
 import { canvasRasterScale, appendedStrokeStart } from '../../utils/canvasBudget.js';
 import {createInkPreview} from '../../utils/inkPreview.js';
 import {performanceMetrics} from '../../utils/performanceMetrics.js';
-import React, { useRef, useEffect, useState, useCallback, useMemo, useLayoutEffect } from 'react';
+import React, { lazy, Suspense, useRef, useEffect, useState, useCallback, useMemo, useLayoutEffect } from 'react';
+import { baseTextStyle, scaledText, textFontFamily, textLines } from '../../utils/richText.js';
+import { getElementBounds } from '../../utils/whiteboard.js';
 import { renderPaperBackground } from '../../utils/paperRenderer';
 import { 
   renderStroke, 
@@ -46,9 +48,11 @@ import { ImageCropModal } from './ImageCropModal';
 import { SnipModal } from './SnipModal';
 import { ColorWheelPicker } from '../Common/ColorWheelPicker';
 import { DEFAULT_QUICK_COLORS } from '../../services/userPreferences';
+import { usePenButtonTap } from '../../utils/usePenButtonTap.js';
 
 // One accepted canvas contact owns the ink lock, including multi-page layouts.
 let activeCanvasSession = null;
+const RichTextEditor = lazy(() => import('./RichTextEditor.jsx'));
 
 const PAGE_WIDTH = 1200;
 const PAGE_HEIGHT = 1600;
@@ -141,6 +145,7 @@ export const CanvasBoard = ({
   scribbleToErase = true,
   penOnly = true,
   zoom = 1.0,
+  textZoom = zoom,
   rasterBudget = 96 * 1024 * 1024,
   onZoomChange,
   onToolChange,
@@ -150,7 +155,8 @@ export const CanvasBoard = ({
   onTextElementsChange,
   onImageElementsChange,
   onSnipComplete,
-  onUndo
+  onUndo,
+  onRedo
 }) => {
   const { t, language } = useLanguage();
   const containerRef = useRef(null);
@@ -176,7 +182,9 @@ export const CanvasBoard = ({
   }, []);
   const strokeStartTimeRef = useRef(0);
   const startPointRef = useRef(null);
-  const [activeTextId, setActiveTextId] = useState(null);
+  const [activeText, setActiveText] = useState(null);
+  const openTextWithPen = usePenButtonTap('.bn-text-open');
+  useLayoutEffect(() => { setActiveText(null); }, [page?.id, selectedPageId, activeTool]);
   const [selectedImageId, setSelectedImageId] = useState(null);
 
   // Snipping Tool State
@@ -608,7 +616,7 @@ export const CanvasBoard = ({
 
       recordPastePointer(e);
       // A stationary finger hold uses the same Paste delay.
-      if (activeTool !== 'snip' && activeTool !== 'lasso') startPasteHold(e, coords);
+      if (activeTool !== 'snip' && activeTool !== 'lasso' && activeTool !== 'text') startPasteHold(e, coords);
 
       // DO NOT draw ink. Return so touch can pan/scroll smoothly if pen is not active.
       return;
@@ -644,7 +652,7 @@ export const CanvasBoard = ({
     }
 
     // Pen / mouse hold: never reset this timer after a stroke starts moving.
-    if (activeTool !== 'hand' && activeTool !== 'snip' && activeTool !== 'lasso') {
+    if (activeTool !== 'hand' && activeTool !== 'snip' && activeTool !== 'lasso' && activeTool !== 'text') {
       startPasteHold(e, coords);
     }
 
@@ -716,17 +724,17 @@ export const CanvasBoard = ({
     // Text tool
     if (activeTool === 'text') {
       const newText = {
-        id: `txt-${Date.now()}`,
+        id: `txt-${globalThis.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2)}`,
         x: coords.x,
         y: coords.y,
-        text: t('typeTextHere', 'พิมพ์ข้อความที่นี่...'),
+        text: '',
         fontSize: 20,
         fontFamily: 'Inter',
         color: activeColor,
         bold: false
       };
       onTextElementsChange([...textElements, newText]);
-      setActiveTextId(newText.id);
+      setActiveText({ id: newText.id });
       return;
     }
 
@@ -1065,8 +1073,9 @@ export const CanvasBoard = ({
 
         const selectedTexts = [];
         textElements.forEach(t => {
-          const tW = 120;
-          const tH = (t.fontSize || 20) * 1.6;
+          const bounds = getElementBounds(textZoom === zoom ? t : scaledText(t, textZoom), 'textElements');
+          if (!bounds) return;
+          const { width: tW, height: tH } = bounds;
           const inside = isPointInPolygon({ x: t.x, y: t.y }, loop) ||
                          isPointInPolygon({ x: t.x + tW / 2, y: t.y + tH / 2 }, loop);
           if (inside) {
@@ -1530,15 +1539,17 @@ export const CanvasBoard = ({
     }
   };
 
-  const handleTextChange = (id, newText) => {
-    onTextElementsChange(
-      textElements.map(t => (t.id === id ? { ...t, text: newText } : t))
-    );
+  const handleTextChange = (index, update) => {
+    onTextElementsChange(textElements.map((box, position) => {
+      if (position !== index) return box;
+      const { runs, ...original } = box;
+      return { ...original, text: update.text, ...(update.runs ? { runs: update.runs } : {}) };
+    }));
   };
 
-  const handleTextDelete = (id) => {
-    onTextElementsChange(textElements.filter(t => t.id !== id));
-    setActiveTextId(null);
+  const handleTextDelete = (index) => {
+    onTextElementsChange(textElements.filter((_, position) => position !== index));
+    setActiveText(null);
   };
 
   const handleImageDelete = (id) => {
@@ -2169,10 +2180,9 @@ export const CanvasBoard = ({
         const newTexts = initialTexts.map(t => {
           if (lassoSelection.textIds.includes(t.id)) {
             return {
-              ...t,
+              ...scaledText(t, uniformScale),
               x: currentBbox.x + (t.x - initialBbox.x) * scaleX,
-              y: currentBbox.y + (t.y - initialBbox.y) * scaleY,
-              fontSize: Math.max(10, Math.round((t.fontSize || 20) * uniformScale))
+              y: currentBbox.y + (t.y - initialBbox.y) * scaleY
             };
           }
           return t;
@@ -2605,40 +2615,51 @@ export const CanvasBoard = ({
         </div>
 
         {/* Layer 5: Interactive Text Elements */}
-        {textElements.map(txt => {
+        {textElements.map((txt, index) => {
+          const textId = txt.id || `legacy-text-${index}`;
+          const editing = activeText?.id === textId;
+          const base = baseTextStyle(txt);
+          const stopTouch = event => event.stopPropagation();
+          const openText = event => {
+            if (editing || (activeTool === 'hand' || activeTool === 'lasso' || activeTool === 'snip')) return;
+            setActiveText({ id: textId, point: event.detail ? { left: event.clientX, top: event.clientY } : null });
+          };
+          const preview = <div className="bn-text-preview" aria-hidden={editing || undefined}>
+            {textLines(txt).map((line, index) => <div key={index} dir="auto">
+              {line.length ? line.map(({ text, style }, runIndex) => <span key={runIndex} style={{
+                color: style.color,
+                fontFamily: style.fontFamily && textFontFamily(style.fontFamily),
+                fontSize: style.fontSize && style.fontSize * textZoom,
+                fontWeight: style.bold === undefined ? undefined : style.bold ? 700 : 500,
+                fontStyle: style.italic === undefined ? undefined : style.italic ? 'italic' : 'normal',
+                textDecoration: (style.underline ?? base.underline) ? 'underline' : 'none'
+              }}>{text}</span>) : '\u00a0'}
+            </div>)}
+          </div>;
           return (
             <div
-              key={txt.id}
-              id={`txt-${txt.id}`}
-              className={`bn-text-box ${activeTextId === txt.id ? 'bn-text-box-active' : ''}`}
+              key={textId}
+              data-text-id={textId}
+              className={`bn-text-box${editing ? ' bn-text-box-active' : ''}${!txt.text ? ' bn-text-box-empty' : ''}`}
               style={{
-                left: `${(txt.x / canvasWidth) * 100}%`,
-                top: `${(txt.y / canvasHeight) * 100}%`,
-                color: txt.color || '#000000',
-                fontSize: `${(txt.fontSize || 20) * zoom}px`,
-                fontFamily: txt.fontFamily || 'Inter'
+                left: `${((txt.x || 0) / canvasWidth) * 100}%`,
+                top: `${((txt.y || 0) / canvasHeight) * 100}%`,
+                '--bn-text-zoom': textZoom,
+                color: base.color,
+                fontSize: `${base.fontSize * textZoom}px`,
+                fontFamily: textFontFamily(base.fontFamily),
+                fontStyle: base.italic ? 'italic' : 'normal',
+                fontWeight: base.bold ? 700 : 500,
+                pointerEvents: ['hand', 'lasso', 'snip'].includes(activeTool) ? 'none' : undefined
               }}
-              onClick={() => setActiveTextId(txt.id)}
+              {...(!editing ? openTextWithPen : {})} onClick={openText}
+              onTouchStart={stopTouch} onTouchMove={stopTouch} onTouchEnd={stopTouch}
             >
-              <textarea
-                className="bn-text-textarea"
-                value={txt.text}
-                onChange={(e) => handleTextChange(txt.id, e.target.value)}
-                rows={txt.text.split('\n').length || 1}
-                style={{ color: txt.color || '#000000' }}
-              />
-              {activeTextId === txt.id && (
-                <button 
-                  className="bn-text-delete-btn"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleTextDelete(txt.id);
-                  }}
-                  title={t('delete', 'ลบข้อความ')}
-                >
-                  <Trash2 size={13} />
-                </button>
-              )}
+              {editing ? <Suspense fallback={preview}>
+                <RichTextEditor box={txt} initialPoint={activeText.point} t={t}
+                  onChange={update => handleTextChange(index, update)} onClose={() => setActiveText(null)}
+                  onDelete={() => handleTextDelete(index)} onUndo={onUndo} onRedo={onRedo} />
+              </Suspense> : <button type="button" className="bn-text-open" aria-label={txt.text || t('typeTextHere')}>{preview}</button>}
             </div>
           );
         })}

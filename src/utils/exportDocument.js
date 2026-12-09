@@ -3,6 +3,7 @@ import { renderPaperBackground } from './paperRenderer.js';
 import { PAPER_TEMPLATES } from '../data/templates.js';
 import { isWhiteboardPage, getWhiteboardContentBounds } from './whiteboard.js';
 import { SvgCanvas, escapeXml } from './svgCanvas.js';
+import { layoutTextBox, textFontFamily } from './richText.js';
 
 const MAX_IMAGE_PIXELS = 16000000;
 const MAX_IMAGE_EDGE = 8192;
@@ -52,18 +53,18 @@ export const renderExportPageSvg = async (page, templateId = 'ruled', { explicit
   }
   const over = await imageMarkup((page.imageElements || []).filter(image => image.layer === 'over'));
   const texts = [];
+  const measure = page.textElements?.length ? document.createElement('canvas').getContext('2d') : null;
   for (const text of page.textElements || []) {
-    const size = text.fontSize || 20;
-    const family = (text.fontFamily || 'Inter') + ', Segoe UI, Leelawadee UI, sans-serif';
-    const lines = String(text.text || '').split('\n');
-    // Match the editor's padded, top-aligned text boxes. Native text shaping
-    // preserves Thai vowels and tone marks, with local Windows font fallbacks.
-    texts.push('<text x="' + (text.x + 4) + '" y="' + (text.y + 4) +
-      '" dominant-baseline="text-before-edge" font-family="' + escapeXml(family) +
-      '" font-size="' + size + '" font-weight="' + (text.bold ? 'bold' : '500') +
-      '" fill="' + escapeXml(text.color || '#000000') + '" xml:space="preserve">' +
-      lines.map((line, index) => '<tspan x="' + (text.x + 4) + '" dy="' +
-        (index === 0 ? 0 : size * 1.35) + '">' + escapeXml(line) + '</tspan>').join('') + '</text>');
+    if (!Number.isFinite(text.x) || !Number.isFinite(text.y)) continue;
+    for (const { runs, baseline } of layoutTextBox(text, measure).lines) for (const run of runs) {
+      const { x, width, style, direction } = run;
+      const origin = text.x + 4 + x + (direction === 'rtl' ? width : 0);
+      texts.push(`<text x="${origin}" y="${text.y + 4 + baseline}" direction="${direction}" unicode-bidi="embed"` +
+        ` font-family="${escapeXml(textFontFamily(style.fontFamily))}" font-size="${style.fontSize}"` +
+        ` font-weight="${style.bold ? 700 : 500}" font-style="${style.italic ? 'italic' : 'normal'}"` +
+        ` text-decoration="${style.underline ? 'underline' : 'none'}" fill="${style.color}" xml:space="preserve">` +
+        escapeXml(run.text) + '</text>');
+    }
   }
   const content = background + under + ink.toString() + over + texts.join('');
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="' +

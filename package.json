@@ -15,6 +15,7 @@
     "dist": "electron-builder"
   },
   "dependencies": {
+    "@streamparser/json": "^0.0.26",
     "canvas-confetti": "^1.9.4",
     "idb": "^8.0.2",
     "jspdf": "4.2.1",
@@ -28,6 +29,11 @@
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^44.2.0",
     "electron-builder": "^26.15.3",
+    "prosemirror-commands": "^1.7.2",
+    "prosemirror-keymap": "^1.2.3",
+    "prosemirror-model": "^1.25.13",
+    "prosemirror-state": "^1.4.4",
+    "prosemirror-view": "^1.44.2",
     "vite": "^6.2.0"
   },
   "build": {

@@ -1,19 +1,49 @@
 import { prepareBackup, validateLibrary } from '../../electron/backupValidation.js';
-import { restoreBackupAtomic, getBackupNotebookSnapshot, getAllFolders, getAllNotebooks, getSetting } from './db.js';
+import { restoreBackupAtomic, getBackupNotebookSnapshot, getAllFolders, getAllNotebooks, getSetting,
+  clearLibraryRestoreStage, stageLibraryRecords, replaceLibraryFromStage } from './db.js';
+import { readLibraryBackup } from '../../electron/libraryBackupFormat.js';
 import { DRIVE_SYNC_BASE_KEY, freshSyncBase, planSyncedNotebook } from './backupSyncCore.js';
 import { RESTORE_CONTENT_BASE_KEY, planRestoredNotebook } from './backupRestorePlan.js';
 import { syncPathKey } from '../../electron/backupSyncProtocol.js';
 import { reconcileFolders, folderToken } from '../../electron/folderSyncProtocol.js';
 
 let commitRequest = null;
+const waitForCommit = (id, summary) => new Promise(resolve => {
+  commitRequest = {id,resolve};
+  self.postMessage({phase:'ready',summary});
+});
+
+async function replaceLibrary(file, operationId) {
+  if (!file || !Number.isSafeInteger(file.size) || file.size <= 0) throw Object.assign(Error(), {code:'invalid-backup-data'});
+  await clearLibraryRestoreStage();
+  let offset = 0;
+  async function* chunks() {
+    for (let offset = 0; offset < file.size; offset += 65536) {
+      yield new Uint8Array(await file.slice(offset,offset+65536).arrayBuffer());
+    }
+  }
+  const summary = await readLibraryBackup(chunks(), {
+    stage: async records => {
+      await stageLibraryRecords(operationId,offset,records);
+      offset += records.length;
+    },
+    progress: bytesDone => self.postMessage({progress:{stage:'reading',bytesDone,totalBytes:file.size}})
+  });
+  const { exportDate, notebooksCount, foldersCount, pagesCount } = summary;
+  await waitForCommit(operationId,{ exportDate, notebooksCount, foldersCount, pagesCount });
+  self.postMessage({phase:'writing'});
+  self.postMessage({result:await replaceLibraryFromStage(operationId,summary,offset)});
+}
+
 self.onmessage = async event => {
   if (event.data.commit) {
     if (commitRequest?.id === event.data.commit) { const ready = commitRequest;commitRequest = null;ready.resolve(); }
     return;
   }
-  let {operationId, data, file, encoded, sync, copyLabel, requireCommit} = event.data;
+  let {operationId, data, file, encoded, sync, copyLabel, requireCommit, replace} = event.data;
   delete event.data.data;delete event.data.file;delete event.data.encoded;
   try {
+    if (replace) { await replaceLibrary(file, operationId); return; }
     if (file) {
       if (!Number.isFinite(file.size) || file.size <= 0 || file.size > 256 * 1048576) throw Object.assign(new Error(), { code: 'backup-too-large' });
       data = JSON.parse(await file.text());
@@ -103,13 +133,12 @@ self.onmessage = async event => {
     resultData.folders = folderPlan.folders.filter(folder=>previousFolders.get(folder.id)!==folderToken(folder));
     options.folderPlan = resultData.folders.length ? folderPlan : null;
     options.settingsUpdates = [...settingsUpdates,{key:'backup_restore_receives_v1',value:receipts},{key:'backup_restore_folders_v1',value:folderReceipts}];
-    if (requireCommit) await new Promise(resolve=>{
-      commitRequest = {id:operationId,resolve};self.postMessage({phase:'ready'});
-    });
+    if (requireCommit) await waitForCommit(operationId);
     self.postMessage({ phase: 'writing' });
     const result = await restoreBackupAtomic(resultData, operationId, options);
     self.postMessage({ result });
   } catch (error) {
-    self.postMessage({ error: (typeof error.code === 'string' ? error.code : null) || (error instanceof SyntaxError ? 'invalid-backup-data' : 'backup-recovery-write-failed') });
+    self.postMessage({ error: error.name === 'QuotaExceededError' ? 'ENOSPC' : error.name === 'NotReadableError' ? 'backup-read-failed' :
+      (typeof error.code === 'string' ? error.code : null) || (error instanceof SyntaxError ? 'invalid-backup-data' : 'backup-recovery-write-failed') });
   }
 };
